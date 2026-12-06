@@ -187,10 +187,26 @@ export function mountAmtshelferCard(container) {
       return row;
     };
 
-    settingsBody.append(mkSelect('Translate with', 'translateBackend', [
-      ['chrome', 'On-device (Chrome only, not Brave)'],
-      ['ollama', 'Ollama (trail model)'],
-    ], s.translateBackend || 'chrome'));
+    // Chrome's on-device Translator isn't in Firefox (or Brave): the page
+    // script then always uses Ollama, so offer only that and say why.
+    if ('Translator' in self) {
+      settingsBody.append(mkSelect('Translate with', 'translateBackend', [
+        ['chrome', 'On-device (Chrome only, not Brave)'],
+        ['ollama', 'Ollama (trail model)'],
+      ], s.translateBackend || 'chrome'));
+    } else {
+      const row = el('label', 'ah-card-setting');
+      row.append(el('span', null, 'Translate with'));
+      const select = document.createElement('select');
+      select.disabled = true;
+      const o = document.createElement('option');
+      o.textContent = 'Ollama (trail model)';
+      select.append(o);
+      row.append(select);
+      settingsBody.append(row);
+      settingsBody.append(el('div', 'ah-card-muted',
+        'This browser has no on-device translator, so Amtshelfer translates with Ollama.'));
+    }
     settingsBody.append(mkSelect('Explain with', 'explainBackend', [
       ['ollama', 'Ollama (trail model)'],
       ['gemini', 'Gemini (needs key)'],

@@ -124,7 +124,7 @@ async function rebuildTabState() {
   }
   await sset('tabState', tabState);
   const settings = await getSettings();
-  if (settings.tabGroupSync) {
+  if (settings.tabGroupSync && HAS_TAB_GROUPS) {
     for (const tabId of Object.keys(tabState)) {
       await ensureTabInWorkspaceGroup(Number(tabId), journeyId);
     }
@@ -197,7 +197,7 @@ function showStarToast({ starred, journeyName }) {
 // decides where pages go: a tab inside "Project X"'s group records into
 // Project X, whatever the popup last showed.
 async function workspaceOfTab(tab) {
-  if (!tab || tab.groupId == null || tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE) return null;
+  if (!tab || tab.groupId == null || tab.groupId === NO_GROUP) return null;
   const wsGroups = await sget('wsGroups', {});
   const entry = Object.entries(wsGroups).find(([, gid]) => gid === tab.groupId);
   if (!entry) return null;
@@ -273,6 +273,7 @@ chrome.runtime.onInstalled.addListener(onBoot);
 
 // Existing tab groups take their workspace's current color (Scratch is grey).
 async function recolorWorkspaceGroups() {
+  if (!HAS_TAB_GROUPS) return;
   const wsGroups = await sget('wsGroups', {});
   for (const [key, gid] of Object.entries(wsGroups)) {
     const journey = await db.get('journeys', key.slice(key.indexOf(':') + 1));
@@ -442,7 +443,7 @@ async function switchWorkspace(journeyId, { collapse = true, preservePaused = fa
   await rebuildTabState();
   // Mirror in the tab strip: collapse other workspaces' groups, expand this one.
   const settings = await getSettings();
-  if (settings.tabGroupSync && collapse) {
+  if (settings.tabGroupSync && collapse && HAS_TAB_GROUPS) {
     const wsGroups = await sget('wsGroups', {});
     for (const [key, gid] of Object.entries(wsGroups)) {
       const jid = key.slice(key.indexOf(':') + 1);
@@ -516,6 +517,11 @@ async function resumeWorkspace(journeyId) {
 // captured tabs join it, its name/color identify the workspace, and dragging
 // a tab into the group by hand is an explicit "add this page to the map".
 
+// Firefox has tab groups only from 138/139 (tabs.group, then tabGroups);
+// where either half is missing, mirroring is skipped and its setting hidden.
+const HAS_TAB_GROUPS = !!(chrome.tabs?.group && chrome.tabGroups?.update);
+const NO_GROUP = chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
+
 const GROUP_COLORS = ['blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange', 'grey'];
 
 // Scratch is grey, the quiet catch-all; named workspaces get a hashed color
@@ -531,7 +537,7 @@ function groupColorFor(journey) {
 async function ensureTabInWorkspaceGroup(tabId, journeyId) {
   if (isArchived(await db.get('journeys', journeyId))) return;
   const settings = await getSettings();
-  if (!settings.tabGroupSync) return;
+  if (!settings.tabGroupSync || !HAS_TAB_GROUPS) return;
   let tab;
   try {
     tab = await chrome.tabs.get(tabId);
@@ -543,7 +549,7 @@ async function ensureTabInWorkspaceGroup(tabId, journeyId) {
   const key = `${tab.windowId}:${journeyId}`;
   const ourGroupIds = new Set(Object.values(wsGroups));
   // Never yank a tab out of a group the user made themselves.
-  if (tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE && !ourGroupIds.has(tab.groupId)) return;
+  if (tab.groupId !== NO_GROUP && !ourGroupIds.has(tab.groupId)) return;
   let groupId = wsGroups[key];
   if (groupId != null) {
     try {
@@ -573,7 +579,7 @@ async function ensureTabInWorkspaceGroup(tabId, journeyId) {
   } catch { /* window closing or group racing away — next navigation retries */ }
 }
 
-chrome.tabGroups.onRemoved.addListener(async (group) => {
+chrome.tabGroups?.onRemoved.addListener(async (group) => {
   const wsGroups = await sget('wsGroups', {});
   let changed = false;
   for (const [key, gid] of Object.entries(wsGroups)) {
@@ -587,7 +593,7 @@ chrome.tabGroups.onRemoved.addListener(async (group) => {
 
 // Dragging a tab into the workspace's group by hand = "capture this page".
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
-  if (changeInfo.groupId === undefined || changeInfo.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE) return;
+  if (changeInfo.groupId === undefined || changeInfo.groupId === NO_GROUP) return;
   const wsGroups = await sget('wsGroups', {});
   const entry = Object.entries(wsGroups).find(([, gid]) => gid === changeInfo.groupId);
   if (!entry) return;

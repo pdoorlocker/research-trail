@@ -151,7 +151,8 @@
   async function pageIsGerman() {
     const lang = (document.documentElement.lang || '').toLowerCase();
     if (lang.startsWith('de')) return true;
-    if (!('LanguageDetector' in self)) return false;
+    // No on-device detector (Firefox, Brave): judge the text ourselves.
+    if (!('LanguageDetector' in self)) return looksGerman(norm(document.body?.innerText || '').slice(0, 2000));
     try {
       if (await LanguageDetector.availability() === 'unavailable') return false;
       const sample = norm(document.body?.innerText || '').slice(0, 800);
@@ -163,6 +164,25 @@
     } catch {
       return false;
     }
+  }
+
+  // Cheap stand-in for LanguageDetector: the share of very common German
+  // function words among all words, plus umlauts/ß as a tiebreak. Tuned to be
+  // conservative — English, Dutch and Scandinavian pages stay well under.
+  // Same true / false / 'retry' contract as pageIsGerman.
+  const GERMAN_WORDS = new Set(('der die das und ist nicht mit den dem des ein eine einen einem ' +
+    'einer auf für von zu zum zur im sich auch werden wird sind oder bei nach ' +
+    'wenn wie als aus noch nur kann können haben hat sie wir ihre ihr ihnen ' +
+    'über durch diese dieser dieses sowie bzw gemäß müssen muss dass').split(' '));
+  function looksGerman(sample) {
+    if (sample.length < 80) return 'retry';
+    const words = sample.toLowerCase().match(/[a-zäöüß]+/g) || [];
+    if (words.length < 15) return 'retry';
+    let hits = 0;
+    for (const w of words) if (GERMAN_WORDS.has(w)) hits++;
+    const ratio = hits / words.length;
+    const umlauts = (sample.match(/[äöüßÄÖÜ]/g) || []).length / sample.length;
+    return ratio >= 0.12 || (ratio >= 0.07 && umlauts >= 0.004);
   }
 
   // ---------- storage ----------
@@ -300,8 +320,13 @@
   // translator (default) or the local Ollama model via the service worker.
   // onDelta (optional) receives the accumulated partial translation as it
   // streams — only the Ollama backend produces deltas.
+  // Chrome's on-device Translator is missing in Firefox and Brave; there
+  // Ollama is the only backend, whatever the saved setting says.
+  const hasBuiltInTranslator = 'Translator' in self;
+  const useOllama = () => settings.translateBackend === 'ollama' || !hasBuiltInTranslator;
+
   async function translateText(text, onDelta) {
-    if (settings.translateBackend === 'ollama') {
+    if (useOllama()) {
       const stop = startSpinner('Translating with Ollama…');
       try {
         const res = await streamRequest({
@@ -680,7 +705,7 @@
   // batched request so a multi-link paragraph doesn't serialize into N slow
   // round trips.
   async function translateMany(texts) {
-    if (settings.translateBackend === 'ollama' && texts.length > 1) {
+    if (useOllama() && texts.length > 1) {
       const stop = startSpinner('Translating with Ollama…');
       try {
         const res = await streamRequest({
@@ -1650,7 +1675,7 @@
       const hiddenNote = hidden
         ? `\n${hidden} hidden blocks (menus/dialogs) skipped — they translate on hover when shown.`
         : '';
-      const ok = settings.translateBackend === 'ollama'
+      const ok = useOllama()
         ? await translateBlocksOllama(blocks, hiddenNote)
         : await translateBlocksChrome(blocks, hiddenNote);
       // Only keep following on success — a dead Ollama shouldn't retrigger

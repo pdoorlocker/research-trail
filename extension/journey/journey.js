@@ -2708,6 +2708,8 @@ async function openSettings() {
   $('s-ai-paused').checked = !!s.aiPaused;
   $('s-scratch-lite').checked = s.scratchLite !== false;
   $('s-tab-groups').checked = !!s.tabGroupSync;
+  // No tab groups in this browser (older Firefox): nothing to mirror into.
+  $('s-tab-groups').closest('label').hidden = !(chrome.tabs?.group && chrome.tabGroups);
   $('s-auto-return').value = s.autoReturnMinutes ?? 30;
   $('s-blocklist').value = (s.blocklist || []).join('\n');
   $('settings-modal').showModal();
