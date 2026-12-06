@@ -376,7 +376,7 @@ async function ollamaMessages(messages, s, temperature, format, onDelta, signal)
       return {
         ok: false,
         error: 'Ollama rejected the request (403 — CORS).',
-        hint: 'Run once in Terminal:  launchctl setenv OLLAMA_ORIGINS "chrome-extension://*"  then quit and restart Ollama.',
+        hint: 'Run once in Terminal:  launchctl setenv OLLAMA_ORIGINS "chrome-extension://*,moz-extension://*"  then quit and restart Ollama.',
       };
     }
     if (!res.okStatus) {

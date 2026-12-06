@@ -152,9 +152,10 @@ export async function generate(prompt, { system = '', timeoutMs = 120000, numPre
   } finally { finishActivity(); }
 }
 
-// The origin Ollama must allow: chrome-extension://* in Chrome,
-// moz-extension://* in Firefox.
-export const EXTENSION_ORIGINS = `${globalThis.location?.protocol || 'chrome-extension:'}//*`;
+// The origins Ollama must allow: chrome-extension://* for Chrome,
+// moz-extension://* for Firefox. One OLLAMA_ORIGINS setting serves both
+// browsers, so always name both: naming one would cut the other off.
+export const EXTENSION_ORIGINS = 'chrome-extension://*,moz-extension://*';
 
 export const CORS_HINT =
   `Run once in Terminal:  launchctl setenv OLLAMA_ORIGINS "${EXTENSION_ORIGINS}"  then quit and restart Ollama.`;

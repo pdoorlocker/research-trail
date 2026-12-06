@@ -2740,7 +2740,7 @@ async function openSettings() {
     }
   } else {
     status.textContent =
-      `Not reachable. If Ollama is running, allow extension access: launchctl setenv OLLAMA_ORIGINS "${location.protocol}//*" — then restart Ollama.`;
+      `Not reachable. If Ollama is running, allow extension access: launchctl setenv OLLAMA_ORIGINS "chrome-extension://*,moz-extension://*" — then restart Ollama.`;
   }
 }
 
