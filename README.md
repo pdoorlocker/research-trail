@@ -18,9 +18,33 @@ Everything stays on your machine: page text lives in the browser's IndexedDB, an
 
 ## Install
 
+### Chrome
+
 1. Open `chrome://extensions`
 2. Turn on **Developer mode** (top right)
 3. Click **Load unpacked** and select the `extension/` folder
+
+### Firefox
+
+The same `extension/` folder runs in Firefox (140 or later). Firefox's release builds only keep add-ons that Mozilla has signed, so a permanent install goes through a free, private ("unlisted") signature: the add-on isn't published on addons.mozilla.org, you just get a signed `.xpi` back.
+
+1. **Build and sign.** You need Node (for `npx`) and addons.mozilla.org API credentials: sign in at [addons.mozilla.org](https://addons.mozilla.org), then open [Manage API Keys](https://addons.mozilla.org/developers/addon/api/key/) and generate a key (a JWT issuer like `user:12345:678` and a secret). Then:
+   ```sh
+   export WEB_EXT_API_KEY='user:…'      # the JWT issuer
+   export WEB_EXT_API_SECRET='…'        # the JWT secret
+   scripts/build-firefox.sh sign
+   ```
+   The script lints `extension/` with Mozilla's `web-ext`, uploads it for signing and saves the signed `.xpi` in `dist/firefox/` (gitignored). Signing usually takes a minute or two. Each upload needs a new `version` in `extension/manifest.json`; Mozilla won't sign the same version twice.
+
+   `scripts/build-firefox.sh` on its own lints and builds an *unsigned* `.xpi` (good for checking the package), and `scripts/build-firefox.sh lint` only lints. The lint warnings about `innerHTML` and the bundled Cytoscape are expected; only errors stop the build.
+2. **Install.** In Firefox open `about:addons`, click the gear ⚙ → **Install Add-on From File…**, and pick the signed `.xpi`. Later versions install the same way over the top and keep your data.
+3. **Allow access to all websites (once).** Research Trail has to read the pages you visit. Firefox asks for this permission when you install; allow it. If you skipped it, or nothing gets recorded, turn it on in `about:addons` → Research Trail → **Permissions** → **Access your data for all websites**. Firefox remembers it across updates.
+4. **Ollama.** Make sure `OLLAMA_ORIGINS` includes `moz-extension://*` (see [Ollama setup](#ollama-setup-optional-but-recommended)); the popup says *Ollama ready* once it's connected.
+5. **The side panel** is Firefox's sidebar: open it from **View → Sidebar → Research Trail** or the sidebar button.
+
+To try changes without signing, open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on…** and pick `extension/manifest.json`. A temporary add-on, and everything it recorded, is gone when Firefox quits.
+
+**Moving your research across.** Chrome and Firefox keep separate data. In Chrome, open a journey page's settings (⚙) → **Back up everything…**, which saves `research-trail-backup-<date>.json`. In Firefox, open the same settings → **Restore from backup…** and pick that file. Restoring *replaces* everything already in Firefox's Research Trail, so do it right after installing.
 
 ## Ollama setup (optional but recommended)
 
@@ -31,11 +55,13 @@ The extension works without Ollama — you still get the graph, timeline, notes,
    ollama pull nomic-embed-text  # optional: embedding model for similarity at scale
    ```
    With it installed, similarity switches to embeddings automatically (cosine pre-filter, then the chat model labels each connection).
-2. Allow the extension to talk to Ollama. Ollama rejects requests from unknown origins, so on macOS run:
+2. Allow the extension to talk to Ollama. Ollama rejects requests from unknown origins. Chrome's extension pages come from `chrome-extension://…` and Firefox's from `moz-extension://…`, so allow both (it does no harm if you only use one browser). On macOS run:
    ```sh
-   launchctl setenv OLLAMA_ORIGINS "chrome-extension://*"
+   launchctl setenv OLLAMA_ORIGINS "chrome-extension://*,moz-extension://*"
    ```
-   then quit and restart the Ollama app. (If you run `ollama serve` manually instead: `OLLAMA_ORIGINS="chrome-extension://*" ollama serve`.)
+   then quit and restart the Ollama app. (If you run `ollama serve` manually instead: `OLLAMA_ORIGINS="chrome-extension://*,moz-extension://*" ollama serve`.)
+
+   `launchctl setenv` doesn't survive a reboot, and the Ollama app starts at login before anything can set it, so the error comes back after a restart. To make it stick, start Ollama from your own LaunchAgent instead of its login item: a plist in `~/Library/LaunchAgents/` that runs `/Applications/Ollama.app/Contents/MacOS/Ollama hidden` with `OLLAMA_ORIGINS` set to the same value under `EnvironmentVariables` (and `RunAtLoad` true). If you already have one that lists only `chrome-extension://*`, add `,moz-extension://*` to it, then log out and back in.
 3. Check the bottom of the extension popup — it says *Ollama ready* when connected. Models and the similarity threshold are configurable in the journey page settings (⚙).
 
 If Ollama is offline, AI jobs queue up and run automatically when it comes back.

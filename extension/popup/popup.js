@@ -245,7 +245,10 @@ async function renderAi() {
   el.textContent = 'Ollama not reachable';
   const hint = $('ollama-hint');
   hint.hidden = false;
-  hint.innerHTML = `Summaries queue until it’s back. If Ollama is running, allow the extension, then restart Ollama:<br><code>launchctl setenv OLLAMA_ORIGINS "${location.protocol}//*"</code>`;
+  // Ollama checks the request's origin: chrome-extension:// in Chrome,
+  // moz-extension:// in Firefox. One OLLAMA_ORIGINS setting serves both
+  // browsers, so always name both: naming one would cut the other off.
+  hint.innerHTML = `Summaries queue until it’s back. If Ollama is running, allow the extension in OLLAMA_ORIGINS, then restart Ollama:<br><code>launchctl setenv OLLAMA_ORIGINS "chrome-extension://*,moz-extension://*"</code>`;
 }
 
 renderWorkspace();

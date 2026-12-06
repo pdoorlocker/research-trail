@@ -4,3 +4,6 @@ node_modules/
 
 # Local evidence integration test output
 tests/*.generated.html
+
+# Firefox build output (scripts/build-firefox.sh)
+dist/
