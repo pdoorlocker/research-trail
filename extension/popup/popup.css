@@ -89,6 +89,8 @@ button:hover { border-color: var(--muted); }
 #resume-where { font-size: 11.5px; color: var(--muted); font-weight: 400; }
 .go { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
 .go button { font-size: 12.5px; padding: 6px 4px; }
+.archive-link { width: 100%; margin-top: 6px; padding: 6px; background: transparent; color: var(--muted); font-size: 12px; }
+.archive-link:hover { color: var(--fg); }
 
 footer {
   display: flex; justify-content: space-between; gap: 10px;
@@ -97,6 +99,8 @@ footer {
 .ai-status::before { content: "●"; margin-right: 5px; color: var(--muted); }
 .ai-status.ok::before { color: var(--accent); }
 .ai-status.bad::before { color: var(--danger); }
+footer { align-items: center; }
+.ai-run { min-height: 0; padding: 2px 8px; font-size: 11px; }
 .keys { font-family: var(--mono, monospace); font-size: 10.5px; }
 .hint {
   margin-top: 8px; padding: 8px 10px; border-radius: 6px;

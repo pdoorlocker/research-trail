@@ -12,13 +12,14 @@ const readerMode=!!document.getElementById('seed-board');
 // reopened tab gets back to exactly where you were.
 const initialParams=new URLSearchParams(location.search);let restored=false,inboxOpen=false;
 const workspace = readerMode ? null : await import('./workspace.js');
+const workspaceLifecycle = readerMode ? null : await import('../lib/workspaces.js');
 let session = null;
 if (workspace) {
   try { session = await workspace.openWorkspace(new URLSearchParams(location.search)); }
   catch (error) {
     document.body.replaceChildren();
     const message = document.createElement('p'); message.textContent = error.message;
-    const back = document.createElement('a'); back.href = '../journey/journey.html'; back.textContent = 'Return to workspaces';
+    const back = document.createElement('a'); back.href = '../journey/journey.html' + (initialParams.get('j') ? '?' + new URLSearchParams({ j: initialParams.get('j') }) : ''); back.textContent = 'Return to browsing trail';
     document.body.append(message, back);
     throw error;
   }
@@ -626,9 +627,11 @@ $('#authorbar').insertAdjacentHTML('afterbegin','<button id="add-fact">＋ Fact<
 
 $('#authorbar').insertAdjacentHTML('beforeend','<button id="layout-spacing">↔ Spacing</button><button id="order-steps">Order steps</button><button id="undo" aria-label="Undo change">↶</button><button id="redo" aria-label="Redo change">↷</button>');
 $('#new-board').onclick=async()=>{
-  await saveQueue;if(saveBlocked){notify('Save your board file and reload before switching boards.');return;}
-  const record=await workspace.createBoard(session.journey.id);
-  location.href='?'+new URLSearchParams({j:session.journey.id,b:record.id,author:'1',new:'1'});
+  try {
+    await saveQueue;if(saveBlocked){notify('Save your board file and reload before switching boards.');return;}
+    const record=await workspace.createBoard(session.journey.id);
+    location.href='?'+new URLSearchParams({j:session.journey.id,b:record.id,author:'1',new:'1'});
+  } catch(error) { notify(error.message||'Could not create a new board.'); }
 };
 $('#undo').onclick=()=>undo();$('#redo').onclick=()=>undo(true);
 $('#export').onclick=()=>{download(filename()+'.evidence.json',JSON.stringify(board,null,2));notify('Board file saved, including screenshot crops and highlights')};
@@ -828,11 +831,34 @@ async function initializeWorkspaceUI(){
   $('.brand').setAttribute('aria-label','Return to browsing trail');
   $('.topline').insertAdjacentHTML('afterend','<nav class="workspace-nav"><a id="trail-link">Browsing trail</a><span aria-current="page">Evidence board</span><label for="board-picker">Argument</label><select id="board-picker"></select><button id="inbox-button">Evidence inbox</button></nav>');
   $('#trail-link').href='../journey/journey.html?j='+encodeURIComponent(session.journey.id);
+  const archiveNotice=document.createElement('p');
+  archiveNotice.id='workspace-archive-notice';archiveNotice.className='workspace-archive-notice';archiveNotice.setAttribute('role','status');
+  $('.workspace-nav').insertAdjacentElement('afterend',archiveNotice);
+  renderArchiveNotice();
   refreshPicker();
   $('#board-picker').onchange=async e=>{const id=e.target.value;await saveQueue;if(saveBlocked){e.target.value=session.record.id;notify('Save your board file and reload before switching arguments.');return;}location.href='?'+new URLSearchParams({j:session.journey.id,b:id});};
   $('#inbox-button').onclick=()=>{inboxOpen=!inboxOpen;render()};
   $('#save-status').textContent='Saved in '+session.journey.name;
-  globalThis.chrome?.runtime?.onMessage?.addListener(msg=>{if(msg.type==='trail-updated'&&msg.journeyId===session.journey.id)$('#inbox-button').textContent='Evidence inbox · updated';});
+  globalThis.chrome?.runtime?.onMessage?.addListener(msg=>{
+    if(msg.type!=='trail-updated'||msg.journeyId!==session.journey.id)return;
+    $('#inbox-button').textContent='Evidence inbox · updated';
+    refreshArchiveNotice().catch(error=>console.warn('Could not refresh workspace status',error));
+  });
+}
+function renderArchiveNotice(){
+  const notice=$('#workspace-archive-notice');if(!notice||!session)return;
+  const archived=workspaceLifecycle.isArchived(session.journey);notice.hidden=!archived;
+  if(!archived){notice.replaceChildren();return;}
+  const text=document.createElement('span');
+  text.textContent='Archived research · '+new Date(session.journey.archivedAt).toLocaleDateString();
+  const link=document.createElement('a');link.href='../journey/journey.html?'+new URLSearchParams({j:session.journey.id});link.textContent='Review / Resume research';
+  notice.replaceChildren(text,link);
+}
+async function refreshArchiveNotice(){
+  const db=await import('../lib/db.js');
+  const journey=await db.get('journeys',session.journey.id);
+  if(journey)session.journey=journey;
+  renderArchiveNotice();
 }
 function refreshPicker(){if(!$('#board-picker'))return;$('#board-picker').innerHTML=session.boards.map(b=>`<option value="${esc(b.id)}" ${b.id===session.record.id?'selected':''}>${esc((t=>t==='What am I trying to establish?'?'Untitled question':t)(b.id===session.record.id?board.title:b.content.title))}</option>`).join('');}
 

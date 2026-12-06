@@ -11,6 +11,7 @@ import { evidenceCard, noteCard, saveBoard } from './evidence/workspace.js';
 //  - run the Ollama job queue (summaries, embeddings, connection labels, synthesis)
 
 import * as db from './lib/db.js';
+import { isArchived, requireCollectingWorkspace } from './lib/workspaces.js';
 import {
   canonicalUrl, hostOf, baseDomain, isCapturable, uid, cosine, truncate, getSettings,
   makeConnectorClassifier, embedInput, isEmbeddable,
@@ -71,8 +72,9 @@ function setupContextMenu() {
 // existing workspace or create "Scratch".
 async function ensureActiveWorkspace() {
   const { activeJourneyId } = await getActive();
-  if (activeJourneyId && (await db.get('journeys', activeJourneyId))) return activeJourneyId;
-  const all = (await db.getAll('journeys')).sort((a, b) => b.createdAt - a.createdAt);
+  const current = activeJourneyId && await db.get('journeys', activeJourneyId);
+  if (current && !isArchived(current)) return activeJourneyId;
+  const all = (await db.getAll('journeys')).filter(j => !isArchived(j)).sort((a, b) => b.createdAt - a.createdAt);
   let ws = all[0];
   if (!ws) {
     ws = {
@@ -94,7 +96,7 @@ function isScratch(j) {
 
 async function ensureScratch() {
   const all = await db.getAll('journeys');
-  let s = all.find(isScratch);
+  let s = all.find(j => isScratch(j) && !isArchived(j));
   if (!s) {
     s = {
       id: uid(), name: 'Scratch', kind: 'scratch', status: 'active',
@@ -114,6 +116,7 @@ async function rebuildTabState() {
   const tabState = {};
   for (const tab of tabs) {
     if (!tab.url || tab.incognito) continue;
+    if (await archiveViewOfTab(tab)) continue;
     const canon = canonicalUrl(tab.url);
     const node = await db.getOneByIndex('nodes', 'byJourneyUrl', [journeyId, canon]);
     if (node) tabState[tab.id] = { nodeId: node.id, url: canon, rawUrl: tab.url };
@@ -142,6 +145,7 @@ async function setStarBadge(tabId, starred) {
 
 async function toggleStar(tab, { toast = true } = {}) {
   if (!tab?.id) return { error: 'No page to star.' };
+  if (await archiveViewOfTab(tab)) return { error: 'Resume research before starring pages from this archived workspace.' };
   let tabState = await sget('tabState', {});
   let nodeId = tabState[tab.id]?.nodeId;
   if (!nodeId) {
@@ -200,12 +204,35 @@ async function workspaceOfTab(tab) {
   return (await db.get('journeys', journeyId)) ? journeyId : null;
 }
 
+// Keep source tabs readable after archiving, without silently treating a
+// click, page reload, or restored tab group as a request to resume research.
+async function archiveViewOfTab(tab) {
+  if (!tab?.id) return null;
+  const views = await sget('archiveViews', {});
+  const groupJourney = await workspaceOfTab(tab);
+  const mappedNode = (await sget('tabState', {}))[tab.id]?.nodeId;
+  const nodeJourney = mappedNode && (await db.get('nodes', mappedNode))?.journeyId;
+  for (const id of [groupJourney, views[tab.id], nodeJourney]) {
+    if (id && isArchived(await db.get('journeys', id))) return id;
+  }
+  return null;
+}
+
 // Capture an already-open tab into a workspace without any navigation —
 // used when a workspace is created (adopt the tab you're on) and when a tab
 // is dragged into the workspace's tab group by hand.
 async function adoptTab(tab, journeyId) {
+  requireCollectingWorkspace(await db.get('journeys', journeyId));
   const settings = await getSettings();
   if (!tab?.id || !tab.url || tab.incognito || !isCapturable(tab.url, settings.blocklist)) return false;
+  // Creating a new workspace from an archived source, or deliberately
+  // dragging that source into an active group, starts a new investigation.
+  const previousGroup = await workspaceOfTab(tab);
+  if (previousGroup && previousGroup !== journeyId && isArchived(await db.get('journeys', previousGroup))) {
+    await chrome.tabs.ungroup(tab.id);
+  }
+  const views = await sget('archiveViews', {});
+  if (views[tab.id]) { delete views[tab.id]; await sset('archiveViews', views); }
   const canon = canonicalUrl(tab.url);
   const node = await upsertNode(journeyId, canon, tab.url);
   if (!node.title && tab.title) node.title = tab.title;
@@ -400,11 +427,15 @@ function notifyTabsUpdated() {
   }, 300);
 }
 
-async function switchWorkspace(journeyId, { collapse = true } = {}) {
+async function switchWorkspace(journeyId, { collapse = true, preservePaused = false } = {}) {
+  const journey = await db.get('journeys', journeyId);
+  if (!journey) return { error: 'This workspace no longer exists.' };
+  if (isArchived(journey)) return { error: 'Resume research from the archived workspace before recording into it.' };
+  const { paused } = await getActive();
   await flushFocusTime();
   await setFocus(null, null);
   await sset('openers', {});
-  await chrome.storage.local.set({ activeJourneyId: journeyId, paused: false });
+  await chrome.storage.local.set({ activeJourneyId: journeyId, paused: preservePaused && paused });
   await refreshBadge();
   // Re-associate open tabs with this workspace's nodes (where they exist).
   await rebuildTabState();
@@ -420,6 +451,63 @@ async function switchWorkspace(journeyId, { collapse = true } = {}) {
     }
   }
   notifyTrailUpdated(journeyId);
+  return { ok: true };
+}
+
+async function archiveWorkspace(journeyId, closingNote) {
+  const journey = await db.get('journeys', journeyId);
+  if (!journey) return { error: 'This workspace no longer exists.' };
+  if (isScratch(journey)) return { error: 'Scratch stays available for everyday browsing. Archive a named workspace instead.' };
+  const note = typeof closingNote === 'string' ? closingNote.trim() : journey.closingNote || '';
+  if (note.length > 8000) return { error: 'Keep the closing note to 8,000 characters or fewer.' };
+  const focus = await sget('focus', null);
+  if (focus?.nodeId && (await db.get('nodes', focus.nodeId))?.journeyId === journeyId) {
+    await flushFocusTime();
+    await setFocus(null, null);
+  }
+  const now = Date.now();
+  const archived = await db.update('journeys', journeyId, j => ({
+    ...j, archivedAt: j.archivedAt || now, closingNote: note,
+    closingNoteAt: j.closingNote === note && j.closingNoteAt ? j.closingNoteAt : now,
+  }));
+  const tabState = await sget('tabState', {});
+  const views = await sget('archiveViews', {});
+  for (const [tid, entry] of Object.entries(tabState)) {
+    if ((await db.get('nodes', entry.nodeId))?.journeyId !== journeyId) continue;
+    views[tid] = journeyId;
+    delete tabState[tid];
+    setStarBadge(Number(tid), false);
+  }
+  await sset('archiveViews', views);
+  await sset('tabState', tabState);
+  // Old branch references must not seed a later collection session.
+  const openers = await sget('openers', {});
+  for (const [tid, nodeId] of Object.entries(openers)) {
+    if ((await db.get('nodes', nodeId))?.journeyId === journeyId) {
+      views[tid] = journeyId;
+      delete openers[tid];
+    }
+  }
+  await sset('archiveViews', views);
+  await sset('openers', openers);
+  const { activeJourneyId } = await getActive();
+  if (activeJourneyId === journeyId) {
+    await switchWorkspace(await ensureScratch(), { collapse: false, preservePaused: true });
+  }
+  notifyTrailUpdated(journeyId);
+  notifyTabsUpdated();
+  return { ok: true, journey: archived, activeJourneyId: (await getActive()).activeJourneyId };
+}
+
+async function resumeWorkspace(journeyId) {
+  if (!await db.get('journeys', journeyId)) return { error: 'This workspace no longer exists.' };
+  const journey = await db.update('journeys', journeyId, j => ({ ...j, archivedAt: null }));
+  const views = await sget('archiveViews', {});
+  for (const [tid, id] of Object.entries(views)) if (id === journeyId) delete views[tid];
+  await sset('archiveViews', views);
+  await switchWorkspace(journeyId);
+  notifyTrailUpdated(journeyId);
+  return { ok: true, journey, activeJourneyId: journeyId };
 }
 
 // ---------- Native tab-group mirroring ----------
@@ -440,6 +528,7 @@ function groupColorFor(journey) {
 }
 
 async function ensureTabInWorkspaceGroup(tabId, journeyId) {
+  if (isArchived(await db.get('journeys', journeyId))) return;
   const settings = await getSettings();
   if (!settings.tabGroupSync) return;
   let tab;
@@ -504,6 +593,9 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   const journeyId = entry[0].slice(entry[0].indexOf(':') + 1);
   const { activeJourneyId, paused } = await getActive();
   if (paused || journeyId !== activeJourneyId) return;
+  if (isArchived(await db.get('journeys', journeyId))) return;
+  const views = await sget('archiveViews', {});
+  if (views[tabId]) { delete views[tabId]; await sset('archiveViews', views); }
   const tabState = await sget('tabState', {});
   if (tabState[tabId]?.nodeId) return; // already on the map
   await adoptTab(tab, journeyId);
@@ -515,6 +607,8 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 async function flushFocusTime() {
   const focus = await sget('focus', null);
   if (focus?.nodeId && focus.since) {
+    const node = await db.get('nodes', focus.nodeId);
+    if (!node || isArchived(await db.get('journeys', node.journeyId))) return;
     const dur = (Date.now() - focus.since) / 1000;
     // Ignore sub-second blips and absurd gaps (sleep, forgotten tabs).
     if (dur >= 1 && dur < 4 * 60 * 60) {
@@ -533,6 +627,10 @@ async function setFocus(tabId, nodeId) {
 async function refocusTab(tabId) {
   await flushFocusTime();
   const tabState = await sget('tabState', {});
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (await archiveViewOfTab(tab)) { await setFocus(null, null); return; }
+  const node = tabState[tabId]?.nodeId && await db.get('nodes', tabState[tabId].nodeId);
+  if (node && isArchived(await db.get('journeys', node.journeyId))) { await setFocus(null, null); return; }
   await setFocus(tabId, tabState[tabId]?.nodeId || null);
 }
 
@@ -543,7 +641,7 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
     const tab = await chrome.tabs.get(tabId);
     const groupJourney = await workspaceOfTab(tab);
     const { activeJourneyId, paused } = await getActive();
-    if (groupJourney && groupJourney !== activeJourneyId && !paused) await switchWorkspace(groupJourney, { collapse: false });
+    if (groupJourney && groupJourney !== activeJourneyId && !paused && !isArchived(await db.get('journeys', groupJourney))) await switchWorkspace(groupJourney, { collapse: false });
   } catch { /* tab gone */ }
   await refocusTab(tabId);
   const tabState = await sget('tabState', {});
@@ -572,6 +670,8 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
     delete tabState[tabId];
     await sset('tabState', tabState);
   }
+  const views = await sget('archiveViews', {});
+  if (views[tabId]) { delete views[tabId]; await sset('archiveViews', views); }
   notifyTabsUpdated();
 });
 
@@ -579,6 +679,15 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
 
 // A link opened in a new tab: remember which node it branched from.
 chrome.webNavigation.onCreatedNavigationTarget.addListener(async (details) => {
+  try {
+    const archiveId = await archiveViewOfTab(await chrome.tabs.get(details.sourceTabId));
+    if (archiveId) {
+      const views = await sget('archiveViews', {});
+      views[details.tabId] = archiveId;
+      await sset('archiveViews', views);
+      return;
+    }
+  } catch { /* source tab closed */ }
   const tabState = await sget('tabState', {});
   const sourceNode = tabState[details.sourceTabId]?.nodeId;
   if (sourceNode) {
@@ -614,6 +723,15 @@ async function handleNavigation(details) {
   const focus = await sget('focus', null);
   let tabState = await sget('tabState', {});
   const canon = canonicalUrl(url);
+  let tab;
+  try { tab = await chrome.tabs.get(tabId); } catch { return; }
+  if (tab.incognito) return;
+  if (await archiveViewOfTab(tab)) {
+    delete tabState[tabId];
+    await sset('tabState', tabState);
+    if (focus?.tabId === tabId) await setFocus(null, null);
+    return;
+  }
 
   // Same page as far as the map is concerned (hash change, canonical-equal SPA
   // update): no new node, no new edge. But if the raw URL moved, the page
@@ -641,14 +759,8 @@ async function handleNavigation(details) {
     return;
   }
 
-  // Never capture incognito, even if the user enabled the extension there.
-  let tab;
-  try {
-    tab = await chrome.tabs.get(tabId);
-    if (tab.incognito) return;
-  } catch {
-    return; // tab already gone
-  }
+  // Never capture into a workspace archived since this event began.
+  if (isArchived(await db.get('journeys', activeJourneyId))) return;
   // A tab inside a workspace's tab group records into that workspace.
   const groupJourney = await workspaceOfTab(tab);
   if (groupJourney && groupJourney !== activeJourneyId) {
@@ -843,6 +955,11 @@ function recaptureSoon(tabId) {
 // (cross-workspace edges aren't a thing). Pending AI jobs follow their page.
 
 async function moveNodes(nodeIds, toJourneyId) {
+  requireCollectingWorkspace(await db.get('journeys', toJourneyId));
+  for (const id of nodeIds) {
+    const node = await db.get('nodes', id);
+    if (node) requireCollectingWorkspace(await db.get('journeys', node.journeyId));
+  }
   const idSet = new Set(nodeIds);
   let fromJourneyId = null;
   for (const id of nodeIds) {
@@ -921,14 +1038,15 @@ async function createWorkspace(name) {
 async function maybeCaptureThumb(tabId, nodeId) {
   try {
     const tab = await chrome.tabs.get(tabId);
-    if (!tab.active || tab.incognito) return;
+    if (!tab.active || tab.incognito || await archiveViewOfTab(tab)) return;
     const node = await db.get('nodes', nodeId);
-    if (!node || node.thumb) return;
+    if (!node || node.thumb || isArchived(await db.get('journeys', node.journeyId))) return;
     await sleep(700); // let the page paint
     const [nowActive] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
     if (nowActive?.id !== tabId) return; // user already moved on
     const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 60 });
     const thumb = await downscaleThumb(dataUrl, 360);
+    if (isArchived(await db.get('journeys', node.journeyId))) return;
     await db.update('nodes', nodeId, (n) => {
       n.thumb = thumb;
       return n;
@@ -960,7 +1078,8 @@ async function downscaleThumb(dataUrl, width) {
 async function captureTarget() {
   const { lastBoard } = await chrome.storage.local.get('lastBoard');
   const active = await ensureActiveWorkspace();
-  const target = lastBoard?.journeyId && (await db.get('journeys', lastBoard.journeyId)) ? lastBoard.journeyId : active;
+  const lastJourney = lastBoard?.journeyId && await db.get('journeys', lastBoard.journeyId);
+  const target = lastJourney && !isArchived(lastJourney) ? lastJourney.id : active;
   const [journey, activeJourney] = await Promise.all([db.get('journeys', target), db.get('journeys', active)]);
   return { journeyId: target, journeyName: journey?.name || 'this workspace', alternative: active !== target && activeJourney && !isScratch(activeJourney) ? { id: active, name: activeJourney.name } : null };
 }
@@ -969,6 +1088,7 @@ async function captureTarget() {
 // capture, so the inbox doesn't list it twice). Only for pages already in
 // that workspace's trail: saving never adds pages to a trail.
 async function recordOnTrail(capture) {
+  if (isArchived(await db.get('journeys', capture.journeyId))) return;
   if (!capture.quote) return;
   const node = await db.getOneByIndex('nodes', 'byJourneyUrl', [capture.journeyId, canonicalUrl(capture.url)]);
   if (!node) return;
@@ -994,6 +1114,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 async function captureWithToast(tab, info, screenshot, target) {
   let toast, capture = null;
   try {
+    requireCollectingWorkspace(await db.get('journeys', target.journeyId));
     capture = await captureEvidence(tab, info, target.journeyId, screenshot);
     await recordOnTrail(capture);
     notifyTrailUpdated(target.journeyId);
@@ -1016,6 +1137,8 @@ async function captureWithToast(tab, info, screenshot, target) {
 // its tab applies the change (undo works, no save conflict); otherwise the
 // board is updated here.
 async function attachCapture({ captureId, boardId, lineId, word }) {
+  const destination = await db.get('evidenceBoards', boardId);
+  if (destination) requireCollectingWorkspace(await db.get('journeys', destination.journeyId));
   const viaTab = await chrome.runtime.sendMessage({ type: 'attach-capture', captureId, boardId, lineId, word }).catch(() => null);
   if (viaTab?.ok) return { ok: true };
   const [record, capture] = await Promise.all([db.get('evidenceBoards', boardId), db.get('evidenceCaptures', captureId)]);
@@ -1096,6 +1219,8 @@ async function handleMessage(msg, sender) {
     case 'capture-toast-move': {
       const capture = await db.get('evidenceCaptures', msg.captureId);
       if (!capture || !(await db.get('journeys', msg.journeyId))) return { ok: false };
+      requireCollectingWorkspace(await db.get('journeys', msg.journeyId));
+      requireCollectingWorkspace(await db.get('journeys', capture.journeyId));
       const from = capture.journeyId;
       await db.put('evidenceCaptures', { ...capture, journeyId: msg.journeyId });
       // Move its trail record along with it.
@@ -1128,7 +1253,8 @@ async function handleMessage(msg, sender) {
       return onPageCaptured(msg.payload, sender);
 
     case 'get-state': {
-      const { activeJourneyId, paused } = await getActive();
+      const activeJourneyId = await ensureActiveWorkspace();
+      const { paused } = await getActive();
       const journey = activeJourneyId ? await db.get('journeys', activeJourneyId) : null;
       let counts = null;
       if (journey) {
@@ -1159,16 +1285,21 @@ async function handleMessage(msg, sender) {
     }
 
     case 'switch-workspace': {
-      await switchWorkspace(msg.journeyId);
-      return {};
+      return switchWorkspace(msg.journeyId);
     }
+
+    case 'archive-workspace':
+      return archiveWorkspace(msg.journeyId, msg.closingNote);
+
+    case 'resume-workspace':
+      return resumeWorkspace(msg.journeyId);
 
     // Which nodes currently have real tabs, and where the user is.
     case 'tab-map': {
       const tabState = await sget('tabState', {});
       let activeNodeId = null;
       const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-      if (activeTab) {
+      if (activeTab && !await archiveViewOfTab(activeTab)) {
         if (tabState[activeTab.id]) {
           activeNodeId = tabState[activeTab.id].nodeId;
         } else if (activeTab.url) {
@@ -1198,6 +1329,20 @@ async function handleMessage(msg, sender) {
     case 'focus-node': {
       const node = await db.get('nodes', msg.nodeId);
       if (!node) return {};
+      if (isArchived(await db.get('journeys', node.journeyId))) {
+        // Set the passive-view marker before navigation can start.
+        const views = await sget('archiveViews', {});
+        let existing;
+        for (const tab of await chrome.tabs.query({})) {
+          if (tab.url === node.url && await archiveViewOfTab(tab) === node.journeyId) { existing = tab; break; }
+        }
+        const tab = existing || await chrome.tabs.create({ url: 'about:blank', active: false });
+        views[tab.id] = node.journeyId;
+        await sset('archiveViews', views);
+        await chrome.tabs.update(tab.id, existing ? { active: true } : { url: node.url, active: true });
+        await chrome.windows.update(tab.windowId, { focused: true });
+        return existing ? { focused: true } : { reopened: true };
+      }
       const tabState = await sget('tabState', {});
       const entry = Object.entries(tabState).find(([, e]) => e?.nodeId === msg.nodeId);
       if (entry) {
@@ -1292,7 +1437,7 @@ async function handleMessage(msg, sender) {
     case 'describe-edge': {
       const edge = await db.get('edges', msg.edgeId);
       if (edge) {
-        await enqueueJob(edge.journeyId, 'edge-describe', null, { edgeId: edge.id });
+        await enqueueJob(edge.journeyId, 'edge-describe', null, { edgeId: edge.id }, { manual: true });
         kickQueue();
       }
       return {};
@@ -1376,8 +1521,8 @@ async function handleMessage(msg, sender) {
     case 'resummarize': {
       const node = await db.get('nodes', msg.nodeId);
       if (node) {
-        await enqueueJob(node.journeyId, 'summarize', node.id);
-        await enqueueJob(node.journeyId, 'embed', node.id);
+        await enqueueJob(node.journeyId, 'summarize', node.id, {}, { manual: true });
+        await enqueueJob(node.journeyId, 'embed', node.id, {}, { manual: true });
         kickQueue();
       }
       return {};
@@ -1387,7 +1532,7 @@ async function handleMessage(msg, sender) {
       return recomputeSimilarity(msg.journeyId);
 
     case 'synthesize': {
-      await enqueueJob(msg.journeyId, 'synthesize', null);
+      await enqueueJob(msg.journeyId, 'synthesize', null, {}, { manual: true });
       kickQueue();
       return {};
     }
@@ -1395,13 +1540,13 @@ async function handleMessage(msg, sender) {
     // Backfill recognition handles for pages summarized before the feature
     // existed (deduped: at most one pending hooks job per workspace).
     case 'refresh-hooks': {
-      await enqueueJob(msg.journeyId, 'hooks', null);
+      await enqueueJob(msg.journeyId, 'hooks', null, {}, { manual: true });
       kickQueue();
       return {};
     }
 
     case 'refresh-topics': {
-      await enqueueJob(msg.journeyId, 'organize', null);
+      await enqueueJob(msg.journeyId, 'organize', null, {}, { manual: true });
       kickQueue();
       return {};
     }
@@ -1486,6 +1631,7 @@ async function handleMessage(msg, sender) {
         embedDisabled = null;
       }
       const { aiPaused } = await getSettings();
+      const aiManualRun = await manualRunActive();
       let current = null;
       if (queueCurrent) {
         current = { type: queueCurrent.type, title: '' };
@@ -1495,10 +1641,26 @@ async function handleMessage(msg, sender) {
         }
       }
       return {
-        ok, models, pending, resolved, embedDisabled, journeyJobs, aiPaused, current,
+        ok, models, pending, resolved, embedDisabled, journeyJobs, aiPaused, aiManualRun, current,
         errored: erroredJobs.length,
         lastError: erroredJobs[erroredJobs.length - 1]?.lastError || null,
       };
+    }
+
+    // Manual AI mode: work through everything that's waiting, then stop.
+    case 'run-ai-now': {
+      const pending = await db.getByIndex('jobs', 'byStatus', 'pending');
+      if (pending.length) {
+        await setManualRun(true);
+        kickQueue();
+      }
+      return { pending: pending.length };
+    }
+
+    // Stop a "Run AI" pass. The job Ollama is on finishes; the rest waits.
+    case 'stop-ai-run': {
+      await setManualRun(false);
+      return {};
     }
 
     case 'retry-jobs': {
@@ -1523,9 +1685,12 @@ async function handleMessage(msg, sender) {
 async function onPageCaptured(payload, sender) {
   const { activeJourneyId, paused } = await getActive();
   if (!activeJourneyId || paused) return {};
+  if (!sender?.tab || sender.tab.incognito || await archiveViewOfTab(sender.tab)) return {};
+  if (isArchived(await db.get('journeys', activeJourneyId))) return {};
   const canon = canonicalUrl(payload.url);
-  const node = await db.getOneByIndex('nodes', 'byJourneyUrl', [activeJourneyId, canon]);
-  if (!node) return {};
+  const entry = (await sget('tabState', {}))[sender.tab.id];
+  const node = entry?.nodeId && await db.get('nodes', entry.nodeId);
+  if (!node || node.journeyId !== activeJourneyId || canonicalUrl(node.url) !== canon) return {};
 
   const settings = await getSettings();
   const hadContent = !!(node.text || node.excerpt);
@@ -1587,7 +1752,7 @@ async function recomputeSimilarity(journeyId) {
   if (embedDisabled || nodes.length < 2) {
     const candidates = allNodes.filter((n) => n.title || n.summary?.length || n.excerpt);
     if (candidates.length < 2) return { tooFew: true };
-    await enqueueJob(journeyId, 'connections', null);
+    await enqueueJob(journeyId, 'connections', null, {}, { manual: true });
     kickQueue();
     return { queuedLlm: true };
   }
@@ -1597,7 +1762,7 @@ async function recomputeSimilarity(journeyId) {
   let queuedEmbeds = 0;
   for (const n of allNodes) {
     if (!n.embedding && (n.text || n.excerpt)) {
-      await enqueueJob(journeyId, 'embed', n.id);
+      await enqueueJob(journeyId, 'embed', n.id, {}, { manual: true });
       queuedEmbeds++;
     }
   }
@@ -1627,7 +1792,7 @@ async function recomputeSimilarity(journeyId) {
     const edge = await upsertEdge(journeyId, a.id, b.id, 'similar');
     edge.similarity = sim;
     await db.put('edges', edge);
-    await enqueueJob(journeyId, 'similar-label', null, { edgeId: edge.id });
+    await enqueueJob(journeyId, 'similar-label', null, { edgeId: edge.id }, { manual: true });
     created++;
   }
   if (created) kickQueue();
@@ -1637,12 +1802,19 @@ async function recomputeSimilarity(journeyId) {
 
 // ---------- Ollama job queue ----------
 
-async function enqueueJob(journeyId, type, nodeId, payload = {}) {
+// manual: the user pressed a button for exactly this work, so it runs even in
+// Manual AI mode (settings.aiPaused), where background work otherwise waits
+// for "Run AI".
+async function enqueueJob(journeyId, type, nodeId, payload = {}, { manual = false } = {}) {
   const same = (j) => j.type === type && j.nodeId === nodeId && j.journeyId === journeyId
       && JSON.stringify(j.payload) === JSON.stringify(payload);
   // Avoid queueing duplicate work for the same target.
   const pending = await db.getByIndex('jobs', 'byStatus', 'pending');
-  if (pending.some(same)) return;
+  const dupe = pending.find(same);
+  if (dupe) {
+    if (manual && !dupe.manual) await db.put('jobs', { ...dupe, manual: true });
+    return;
+  }
   // A fresh attempt supersedes parked failures of the same work: the auto
   // paths (embed batches, refresh-topics) re-mint jobs freely, and without
   // this the old errored copies pile up and keep the "N jobs failed" badge
@@ -1652,7 +1824,20 @@ async function enqueueJob(journeyId, type, nodeId, payload = {}) {
   await db.put('jobs', {
     id: uid(), journeyId, nodeId, type, payload,
     status: 'pending', attempts: 0, lastError: null, createdAt: Date.now(),
+    ...(manual ? { manual: true } : {}),
   });
+}
+
+// Manual AI mode: a "Run AI" press works through the whole queue, including
+// anything queued while it runs, then stops. Kept in session storage so a
+// service-worker restart mid-run doesn't forget it; a browser restart does.
+async function manualRunActive() {
+  const { aiManualRun = false } = await chrome.storage.session.get('aiManualRun');
+  return aiManualRun;
+}
+async function setManualRun(on) {
+  if (on) await chrome.storage.session.set({ aiManualRun: true });
+  else await chrome.storage.session.remove('aiManualRun');
 }
 
 let queueRunning = false;
@@ -1684,11 +1869,17 @@ async function processQueue() {
   try {
     while (true) {
       const settings = await getSettings();
-      if (settings.aiPaused) break; // user paused AI work; jobs wait
+      // Manual AI mode: background work waits for "Run AI"; only jobs the
+      // user asked for by name (manual) go ahead on their own.
+      const manualOnly = settings.aiPaused && !(await manualRunActive());
 
-      const pending = (await db.getByIndex('jobs', 'byStatus', 'pending'))
+      let pending = (await db.getByIndex('jobs', 'byStatus', 'pending'))
         .sort((a, b) => a.createdAt - b.createdAt);
-      if (!pending.length) break;
+      if (manualOnly) pending = pending.filter((j) => j.manual);
+      if (!pending.length) {
+        if (!manualOnly) await setManualRun(false); // queue drained: the run is over
+        break;
+      }
 
       // Run all embeddings before any chat job, in batches: interleaving them
       // makes Ollama swap the chat and embedding models in and out of memory

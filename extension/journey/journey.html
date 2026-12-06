@@ -11,6 +11,8 @@
     <span class="logo">Research Trail</span>
     <select id="journey-select" title="Switch workspace"></select>
     <span id="status-chip" class="chip"></span>
+    <button id="archive-btn" hidden>Archive…</button>
+    <button id="archived-btn">Archived</button>
     <div class="menu-wrap" id="search-wrap">
       <input id="search" type="search" placeholder="Search all pages…  ( / )" spellcheck="false" autocomplete="off">
       <div id="search-results" class="menu" hidden></div>
@@ -30,6 +32,16 @@
     </div>
     <button id="settings-btn">Settings</button>
   </header>
+
+  <section id="archive-banner" aria-label="Archived research" hidden>
+    <div class="archive-banner-copy">
+      <strong id="archive-date"></strong>
+      <p id="archive-note"></p>
+      <p id="archive-note-date" class="muted small" hidden></p>
+      <p class="muted small">Your trail, boards and evidence are kept here. Resume research when you want to collect more.</p>
+    </div>
+    <button id="resume-research-btn" class="primary">Resume research</button>
+  </section>
 
   <div id="ai-strip" hidden>
     <span id="ai-strip-dot"></span>
@@ -156,6 +168,31 @@
     </aside>
   </main>
 
+  <dialog id="archive-modal" aria-labelledby="archive-title">
+    <form id="archive-form">
+      <h2 id="archive-title">Archive this workspace</h2>
+      <p class="muted archive-help">Take this investigation off your desk. Your pages, boards, evidence and notes stay together, and you can resume whenever you need them.</p>
+      <label for="closing-note">Closing note <span class="muted">(optional)</span></label>
+      <textarea id="closing-note" rows="6" maxlength="8000" placeholder="I concluded…&#10;Based on…&#10;Still uncertain…&#10;Revisit if…"></textarea>
+      <p id="archive-error" class="archive-error" role="alert" hidden></p>
+      <div class="row right">
+        <button id="archive-cancel" type="button">Cancel</button>
+        <button id="archive-confirm" type="submit" class="primary">Archive workspace</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="archived-modal" aria-labelledby="archived-title">
+    <div class="archived-heading">
+      <h2 id="archived-title">Archived research</h2>
+      <button id="archived-close" class="ghost" aria-label="Close archived research">Close</button>
+    </div>
+    <p class="muted small">Open an investigation to read its result and evidence. Recording resumes only when you choose Resume research.</p>
+    <label class="archived-search-label" for="archived-search">Find archived research</label>
+    <input id="archived-search" type="search" placeholder="Search questions and closing notes…">
+    <div id="archived-list" aria-live="polite"></div>
+  </dialog>
+
   <dialog id="settings-modal">
     <h2>Settings</h2>
     <label>Ollama URL
@@ -169,13 +206,14 @@
         <input id="s-embed" type="text" list="model-list" spellcheck="false" placeholder="auto (falls back to chat model)">
       </label>
     </div>
+    <label><input id="s-share-model" type="checkbox"> Reuse a chat model that's already loaded in Ollama (and its context size) instead of loading mine alongside it</label>
     <datalist id="model-list"></datalist>
     <div id="s-ollama-status" class="muted small"></div>
     <label>Similarity threshold: <span id="s-threshold-val"></span>
       <input id="s-threshold" type="range" min="0.5" max="0.95" step="0.01">
     </label>
     <label><input id="s-capture-text" type="checkbox"> Store page text locally (needed for summaries &amp; similarity)</label>
-    <label><input id="s-ai-paused" type="checkbox"> Pause AI processing — jobs queue up but nothing runs until you unpause (use when your machine needs the headroom)</label>
+    <label><input id="s-ai-paused" type="checkbox"> Manual AI: run AI only when I press Run AI. New pages are still captured, and their summaries, embeddings and topic work wait in the queue. Buttons for one thing (re-summarize, explain a connection, journey summary) still run straight away.</label>
     <label><input id="s-scratch-lite" type="checkbox"> Light processing in Scratch — skip per-page AI summaries for ambient browsing; pages get the full treatment when promoted into a workspace</label>
     <label><input id="s-tab-groups" type="checkbox"> Mirror the workspace as a browser tab group (captured tabs join it; dragging a tab in adds the page to the map)</label>
     <label>Return to Scratch after <input id="s-auto-return" type="number" min="0" max="720" style="width:64px"> minutes of quiet — browsing from a fresh start (typed URL, search, new tab) after this gap lands in Scratch instead of the last workspace. 0 turns it off.</label>

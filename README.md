@@ -60,6 +60,16 @@ If Ollama is offline, AI jobs queue up and run automatically when it comes back.
 6. **Export** as a Markdown report, JSON, or an Obsidian Canvas file (preserves the graph layout).
 7. The extension also replaces the **new tab page** with a minimal "scope this tangent" prompt — every research detour starts with a new tab, so that's where it asks (once, gently) which workspace you're in.
 
+## Putting research away
+
+In a named workspace's full trail, choose **Archive…** when you want it off your desk. You can leave an optional closing note: what you concluded, the evidence that mattered, what remains uncertain, and what would make you revisit it. No completion checklist is required.
+
+Archiving keeps the workspace's pages, graph, notes, evidence boards and captured passages together. It removes the workspace from everyday recording choices; if it was current, new browsing goes to Scratch, preserving your pause setting. Existing tabs stay open. Browsing those source tabs or opening archived research does not resume collection into the archive.
+
+Choose **Archived research** in the popup or **Archived** on the full trail to find workspaces by name and closing note. Archived pages also stay in the full trail's global search. Opening an archive shows its dated closing note above the map. **Resume research** explicitly makes it the recording workspace again and keeps the closing note and its original date. Existing boards and notes can still be edited deliberately; new boards and evidence require resuming. Archiving does not certify that a conclusion or source is still current.
+
+Archiving and backing up serve different purposes. **Settings → Back up everything…** saves a restorable copy of all workspaces, including archives, boards and settings.
+
 ## Amtshelfer (the itch that got scratched)
 
 The reason this tool exists: reading Austrian government sites in bureaucratic German. **Amtshelfer** ("office helper") is a module that activates only on German-language pages and adds a hover toolbar to each text block:
@@ -175,6 +185,7 @@ Developer checks (no AI requests):
 
 ```sh
 node tests/evidence-export.mjs
+node tests/workspace-archive.cjs
 node --check extension/evidence/app.js
 python3 -m http.server 4186 --bind 127.0.0.1
 ```

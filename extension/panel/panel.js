@@ -5,6 +5,7 @@
 // get a stronger border, everything else is parked (one click to reopen).
 
 import * as db from '../lib/db.js';
+import { isArchived } from '../lib/workspaces.js';
 import { mountAmtshelferCard } from '../amtshelfer/card.js';
 import {
   baseDomain, faviconUrl, truncate, workspaceSort,
@@ -336,7 +337,7 @@ function wireChrome() {
     const state = await send({ type: 'get-state' });
     const list = $('ws-list');
     list.textContent = '';
-    for (const j of (await db.getAll('journeys')).sort(workspaceSort)) {
+    for (const j of (await db.getAll('journeys')).filter((j) => !isArchived(j)).sort(workspaceSort)) {
       const item = document.createElement('button');
       const current = j.id === state.activeJourneyId;
       item.className = 'ws-item' + (current ? ' current' : '');
@@ -351,7 +352,14 @@ function wireChrome() {
       count.textContent = current ? '✓' : pages ? `${pages} page${pages === 1 ? '' : 's'}` : '';
       item.append(name, count);
       item.onclick = async () => {
-        if (!current) await send({ type: 'switch-workspace', journeyId: j.id });
+        if (!current) {
+          const result = await send({ type: 'switch-workspace', journeyId: j.id });
+          if (result?.error) {
+            flashStatus(result.error);
+            await renderWorkspaceList();
+            return;
+          }
+        }
         setWsMenu(false);
         await switchedWorkspace();
       };

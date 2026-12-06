@@ -11,6 +11,8 @@
 // Further connections to a line appear as "also …" links, joined to it by a
 // line in the left margin, so nothing on the board is hidden here.
 
+import { isArchived } from '../lib/workspaces.js';
+
 const DEFAULT_TITLE = 'What am I trying to establish?';
 const TYPES = [['note', 'Thought'], ['fact', 'Fact'], ['claim', 'Claim'], ['conclusion', 'Conclusion'], ['gap', 'Question'], ['evidence', 'Quote']];
 const CONTINUES = new Set(['so', 'and', 'but']);
@@ -323,7 +325,9 @@ export function init(api) {
   api.onRender(() => {
     if (laying) return;
     // On the Desk nothing moves unless you move it; the layout waits for the Board.
-    if (api.tab === 'map' && needsLayout && !api.desk) {
+    // An archived board keeps its saved layout when it is simply opened.
+    // Explicit outline edits still use change()/layout() and save normally.
+    if (api.tab === 'map' && needsLayout && !api.desk && !isArchived(api.session.journey)) {
       needsLayout = false;
       laying = true;
       try { if (layout(true)) { api.commit(false); api.render(); } } finally { laying = false; }

@@ -36,6 +36,10 @@
   // worth translating) vs. ones we keep but translate the text inside.
   const SKIP_KEEP_SELECTOR = 'svg, img, picture, video, audio, iframe, canvas, input, select, textarea, script, style, noscript';
   const KEEP_SELECTOR = 'a, button, label, summary, [role="button"], [onclick]';
+  // Inline wrappers can carry typography/positioning even when they have
+  // no margins and display:inline. Preserve them and their ancestors.
+  const STYLED_WRAPPER_SELECTOR = '[class], [style], [id]';
+  const TRANSLATION_MARKUP_VERSION = 1;
   // Formatting-only tags (bold sub-headings like "Schritt 1: …", <em> notes)
   // that sometimes stand in for a real heading/paragraph tag in hand-rolled
   // markup — registerExtra treats a bare one of these as orphaned content,
@@ -188,6 +192,7 @@
   }
 
   function saveEntry(hash, patch) {
+    if (patch.en) patch = { ...patch, markupVersion: TRANSLATION_MARKUP_VERSION };
     pageStore[hash] = { ...(pageStore[hash] || {}), ...patch, ts: Date.now() };
     return persist(pages => {
       pages[pageKey] = pageStore;
@@ -410,6 +415,10 @@
     const hash = fnv1a(blockText(el));
     el.dataset.ahHash = hash;
     const saved = pageStore[hash];
+    // Older translations may already have flattened the page's styled
+    // wrappers. Drop only their English; keep read marks and explanations.
+    if (saved?.en && saved.markupVersion !== TRANSLATION_MARKUP_VERSION &&
+        el.querySelector(STYLED_WRAPPER_SELECTOR)) forgetEnglish([hash]);
     if (saved?.read) el.classList.add('ah-read');
     if (saved?.en && !translationsHidden) applyEnglish(el, saved);
     if (saved?.explain) el.classList.add('ah-explained');
@@ -572,7 +581,7 @@
   // its wrapped <input>). Icons/inputs/media are never touched at all — this
   // is what keeps wizard answer buttons and React UIs working after a
   // translation pass. Formatting inside a plain run (bold, <br>) is
-  // flattened, same as translation always did — except for two kinds of
+  // flattened, same as translation always did — except for these kinds of
   // element that would visibly break if merged into a run:
   //  - markers: tiny letterless elements like a form's required-field
   //    <abbr class="label_required">*</abbr>, kept in place with their
@@ -581,6 +590,8 @@
   //    its own margin/padding (header pieces like "Abmelden" · name · ID).
   //    Merged, their spacing vanished ("Log outPeter Durlacher…"), so each
   //    one is translated on its own, inside the element.
+  //  - wrappers with classes, inline styles or IDs, and their ancestors:
+  //    even inline spans may carry the card's typography and positioning.
   // units.structured says whether anything had to be preserved; if not,
   // the block can be translated as one plain text.
   const LETTER = /[a-zA-ZäöüÄÖÜß]/;
@@ -640,7 +651,8 @@
           continue; // keep untouched, no text worth translating inside
         }
         if (node.nodeType === 1 &&
-            (node.matches(KEEP_SELECTOR) || node.querySelector(KEEP_SELECTOR + ',' + SKIP_KEEP_SELECTOR) ||
+            (node.matches(KEEP_SELECTOR + ',' + STYLED_WRAPPER_SELECTOR) ||
+             node.querySelector(KEEP_SELECTOR + ',' + SKIP_KEEP_SELECTOR + ',' + STYLED_WRAPPER_SELECTOR) ||
              holdsMarker(node) || isSeparateItem(node))) {
           flush();
           units.structured = true;
@@ -652,6 +664,7 @@
         // They must survive in place, never be consumed by a run.
         if (node.nodeType === 1 && !norm(node.textContent || '')) {
           flush();
+          units.structured = true;
           continue;
         }
         run.push(node);

@@ -4,6 +4,7 @@
 
 import * as db from '../lib/db.js';
 import { workspaceSort } from '../lib/util.js';
+import { isArchived } from '../lib/workspaces.js';
 
 const $ = (id) => document.getElementById(id);
 const send = (msg) => chrome.runtime.sendMessage(msg);
@@ -59,7 +60,7 @@ async function render() {
   list.textContent = '';
   const journeys = (await db.getAll('journeys'))
     .sort(workspaceSort)
-    .filter((j) => j.id !== journey?.id)
+    .filter((j) => !isArchived(j) && j.id !== journey?.id)
     .slice(0, 6);
   if (journeys.length) {
     const label = document.createElement('div');
@@ -70,7 +71,13 @@ async function render() {
       const chip = document.createElement('button');
       chip.textContent = j.name;
       chip.onclick = async () => {
-        await send({ type: 'switch-workspace', journeyId: j.id });
+        const result = await send({ type: 'switch-workspace', journeyId: j.id });
+        if (result?.error) {
+          $('started').hidden = false;
+          $('started').textContent = result.error;
+          render();
+          return;
+        }
         await openPanel();
         render();
       };
@@ -86,3 +93,6 @@ $('ws-name').onkeydown = (e) => {
 $('panel-btn').onclick = openPanel;
 
 render();
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg.type === 'trail-updated') render();
+});

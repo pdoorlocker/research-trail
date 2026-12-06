@@ -1,7 +1,14 @@
 import * as db from '../lib/db.js';
+import { isArchived } from '../lib/workspaces.js';
 import { canonicalUrl, getSettings, isCapturable } from '../lib/util.js';
 import { collectSelection } from './selection.js';
 import { pickRegion } from './region-picker.js';
+
+async function checkCaptureWorkspace(journeyId) {
+  const journey = await db.get('journeys', journeyId);
+  if (!journey) throw new Error('Choose a workspace before saving evidence.');
+  if (isArchived(journey)) throw new Error('Resume research before saving new evidence to this workspace.');
+}
 
 // Crop a screenshot to the box picked on the page (CSS pixels; the image may
 // be at a higher device pixel ratio, so scale by image width / viewport width).
@@ -21,7 +28,7 @@ export async function captureEvidence(tab, info, journeyId, screenshot = false) 
   if (!tab?.id || tab.incognito) throw new Error('Evidence capture is unavailable for this tab.');
   const settings = await getSettings();
   if (!isCapturable(tab.url, settings.blocklist)) throw new Error('This page is excluded from capture.');
-  if (!await db.get('journeys', journeyId)) throw new Error('Choose a workspace before saving evidence.');
+  await checkCaptureWorkspace(journeyId);
   let source;
   try {
     const result = await chrome.scripting.executeScript({
@@ -60,6 +67,9 @@ export async function captureEvidence(tab, info, journeyId, screenshot = false) 
     if (region.full) capture.image = image;
     else { capture.image = await cropDataUrl(image, region); capture.originalImage = image; }
   }
+  // Selection and region picking may leave this request waiting while the
+  // workspace is archived in another tab. Recheck before recording it.
+  await checkCaptureWorkspace(journeyId);
   await db.put('evidenceCaptures', capture);
   return capture;
 }

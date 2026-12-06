@@ -1,3 +1,4 @@
+import { beginModelActivity } from './model-activity.js';
 // Minimal Ollama client. Everything runs against the user's local instance;
 // nothing ever leaves the machine.
 
@@ -34,18 +35,69 @@ export function isEmbedUnsupportedError(err) {
 }
 let modelCache = { at: 0, models: [] };
 
-export async function resolveModels() {
+// What Ollama has in memory right now, with the context window each was loaded
+// at (`context_length`, absent on older builds). Cached for a few seconds so a
+// burst of calls costs one request; any failure just means "nothing known".
+let loadedCache = { at: 0, models: [] };
+export async function loadedModels() {
+  if (Date.now() - loadedCache.at < 3000) return loadedCache.models;
+  let models = [];
+  try {
+    const { ollamaUrl } = await getSettings();
+    const res = await fetch(`${ollamaUrl.replace(/\/+$/, '')}/api/ps`, { signal: AbortSignal.timeout(1500) });
+    if (res.ok) {
+      models = ((await res.json()).models || []).map((m) => ({
+        name: m.name || m.model,
+        ctx: Number(m.context_length) || 0,
+      }));
+    }
+  } catch { /* unreachable or old build: no sharing */ }
+  loadedCache = { at: Date.now(), models };
+  return models;
+}
+
+// Pick the chat model and context window for a request. With sharing on, a
+// model that is already in memory beats loading another one beside it:
+//  - the configured model, if loaded, is used at whatever window it was loaded
+//    with (when that covers `wanted`) — asking for a different size would make
+//    Ollama reload it;
+//  - otherwise another loaded chat model is borrowed, but only if its window
+//    already covers `wanted`; we never ask for a bigger one, because that would
+//    reload it out from under the app that loaded it;
+//  - otherwise the configured model loads at `wanted`.
+export async function pickChat(configured, wanted = NUM_CTX) {
+  const { shareLoadedModel } = await getSettings();
+  if (shareLoadedModel === false) return { chat: configured, numCtx: wanted, shared: false };
+  const loaded = (await loadedModels()).filter((m) => !looksLikeEmbedModel(m.name));
+  const covers = (m) => m.ctx >= wanted;
+  const own = loaded.find((m) => m.name === configured);
+  if (own) return { chat: configured, numCtx: covers(own) ? own.ctx : wanted, shared: false };
+  const other = loaded.find(covers);
+  if (other) return { chat: other.name, numCtx: other.ctx, shared: true };
+  return { chat: configured, numCtx: wanted, shared: false };
+}
+
+export async function resolveModels({ numCtx: wanted = NUM_CTX } = {}) {
   const { chatModel, embedModel } = await getSettings();
   if (Date.now() - modelCache.at > 60000) {
     modelCache = { at: Date.now(), models: await listModels().catch(() => []) };
   }
   const models = modelCache.models;
-  if (!models.length) return { chat: chatModel, embed: embedModel };
-  const match = (want) =>
-    models.find((m) => m === want || m.split(':')[0] === (want || '').split(':')[0]);
-  const chat = match(chatModel) || models.find((m) => !looksLikeEmbedModel(m)) || models[0];
-  const embed = match(embedModel) || models.find(looksLikeEmbedModel) || chat;
-  return { chat, embed };
+  if (!models.length) return { chat: chatModel, embed: embedModel, numCtx: wanted, shared: false };
+  // Exact name wins; `nomic-embed-text` also matches `nomic-embed-text:latest`.
+  // A *different* explicit tag (gemma4:e4b vs gemma4:12b) is a different model,
+  // so only an untagged setting may fall back to a base-name match.
+  const match = (want) => {
+    if (!want) return undefined;
+    const exact = models.find((m) => m === want || m === `${want}:latest`);
+    if (exact) return exact;
+    return want.includes(':') ? undefined : models.find((m) => m.split(':')[0] === want);
+  };
+  const configured = match(chatModel) || models.find((m) => !looksLikeEmbedModel(m)) || models[0];
+  const embed = match(embedModel) || models.find(looksLikeEmbedModel) || configured;
+  // Embeddings never share: vectors from different models aren't comparable.
+  const { chat, numCtx, shared } = await pickChat(configured, wanted);
+  return { chat, embed, numCtx, shared };
 }
 
 // One context window for every chat call in the extension (the Amtshelfer
@@ -57,44 +109,47 @@ export const NUM_CTX = 16384;
 
 export async function generate(prompt, { system = '', timeoutMs = 120000, numPredict } = {}) {
   const { ollamaUrl } = await getSettings();
-  const { chat } = await resolveModels();
-  // think:false — our jobs are simple extraction/summarization tasks, and on
-  // thinking-capable models the deliberation otherwise eats the entire
-  // num_predict budget, returning an EMPTY response with done_reason
-  // "length" (thinking tokens are separated from `response` by Ollama).
-  const body = { model: chat, prompt, system, stream: false, think: false };
-  // Ollama's default output cap is small (often ~128 tokens) — batch jobs
-  // that return one entry per page need much more room or the response
-  // truncates mid-JSON with no visible error.
-  body.options = { num_ctx: NUM_CTX, ...(numPredict ? { num_predict: numPredict } : {}) };
+  const { chat, numCtx } = await resolveModels();
+  const finishActivity = beginModelActivity('Research Trail', chat, ollamaUrl);
+  try {
+    // think:false — our jobs are simple extraction/summarization tasks, and on
+    // thinking-capable models the deliberation otherwise eats the entire
+    // num_predict budget, returning an EMPTY response with done_reason
+    // "length" (thinking tokens are separated from `response` by Ollama).
+    const body = { model: chat, prompt, system, stream: false, think: false };
+    // Ollama's default output cap is small (often ~128 tokens) — batch jobs
+    // that return one entry per page need much more room or the response
+    // truncates mid-JSON with no visible error.
+    body.options = { num_ctx: numCtx, ...(numPredict ? { num_predict: numPredict } : {}) };
 
-  const attempt = () => fetch(`${ollamaUrl}/api/generate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+    const attempt = () => fetch(`${ollamaUrl}/api/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
 
-  let res = await attempt();
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    // Older Ollama builds / some models reject the think flag outright —
-    // drop it and retry once rather than failing the job.
-    if ('think' in body && /think/i.test(errText)) {
-      delete body.think;
-      res = await attempt();
-    }
+    let res = await attempt();
     if (!res.ok) {
-      const finalErr = (await res.text().catch(() => '')) || errText;
-      throw new Error(`Ollama generate failed (${res.status}): ${truncate(finalErr, 200)}`);
+      const errText = await res.text().catch(() => '');
+      // Older Ollama builds / some models reject the think flag outright —
+      // drop it and retry once rather than failing the job.
+      if ('think' in body && /think/i.test(errText)) {
+        delete body.think;
+        res = await attempt();
+      }
+      if (!res.ok) {
+        const finalErr = (await res.text().catch(() => '')) || errText;
+        throw new Error(`Ollama generate failed (${res.status}): ${truncate(finalErr, 200)}`);
+      }
     }
-  }
-  const data = await res.json();
-  const out = (data.response || '').trim();
-  if (!out && data.done_reason === 'length') {
-    throw new Error('model spent the whole output budget thinking and returned no answer');
-  }
-  return out;
+    const data = await res.json();
+    const out = (data.response || '').trim();
+    if (!out && data.done_reason === 'length') {
+      throw new Error('model spent the whole output budget thinking and returned no answer');
+    }
+    return out;
+  } finally { finishActivity(); }
 }
 
 export const CORS_HINT =
@@ -106,149 +161,161 @@ export const CORS_HINT =
 // stream still returns the text produced so far — a half answer beats none.
 // (The Amtshelfer module keeps its own copy of this, wired to its streaming
 // port; this one is for pages that talk to Ollama directly.)
-export async function chatStream(messages, { temperature = 0.3, numCtx, onDelta, signal } = {}) {
+export async function chatStream(messages, { temperature = 0.3, numCtx: wantedCtx, onDelta, signal } = {}) {
   const { ollamaUrl } = await getSettings();
-  const { chat } = await resolveModels();
-  const url = `${ollamaUrl.replace(/\/+$/, '')}/api/chat`;
-  const options = { temperature };
-  // Ollama's default context window is small on many setups, and it truncates
-  // silently from the front — which would quietly eat the material the answer
-  // is supposed to be grounded in. Callers that send a big prompt say so.
-  options.num_ctx = numCtx || NUM_CTX;
-  const body = { model: chat, messages, stream: true, options };
-
-  const attempt = (payload) => fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    signal,
-  });
-
-  let res;
+  const { chat, numCtx } = await resolveModels({ numCtx: wantedCtx || NUM_CTX });
+  const finishActivity = beginModelActivity('Research Trail', chat, ollamaUrl);
   try {
-    res = await attempt({ ...body, think: false });
-    // Older Ollama builds / some models reject the think flag outright.
-    if (res.status === 400 && /think/i.test(await res.clone().text().catch(() => ''))) {
-      res = await attempt(body);
-    }
-  } catch (e) {
-    if (e?.name === 'AbortError') return { ok: true, text: '', aborted: true };
-    return {
-      ok: false,
-      error: `Could not reach Ollama at ${ollamaUrl}.`,
-      hint: 'Is Ollama running? Start it (or fix the URL in settings), then try again.',
-    };
-  }
-  if (res.status === 403) {
-    return { ok: false, error: 'Ollama rejected the request (403 — CORS).', hint: CORS_HINT };
-  }
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    return { ok: false, error: `Ollama error ${res.status}: ${truncate(text, 200)}` };
-  }
+    const url = `${ollamaUrl.replace(/\/+$/, '')}/api/chat`;
+    const options = { temperature };
+    // Ollama's default context window is small on many setups, and it truncates
+    // silently from the front — which would quietly eat the material the answer
+    // is supposed to be grounded in. Callers that send a big prompt say so.
+    options.num_ctx = numCtx;
+    const body = { model: chat, messages, stream: true, options };
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buf = '';
-  let full = '';
-  for (;;) {
-    let chunk;
-    try { chunk = await reader.read(); } catch { break; /* aborted mid-stream */ }
-    if (chunk.done) break;
-    buf += decoder.decode(chunk.value, { stream: true });
-    let nl;
-    while ((nl = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, nl).trim();
-      buf = buf.slice(nl + 1);
-      if (!line) continue;
-      let piece;
-      try { piece = JSON.parse(line)?.message?.content || ''; } catch { piece = ''; }
-      if (piece) {
-        full += piece;
-        try { onDelta?.(piece, full); } catch { /* listener gone */ }
+    const attempt = (payload) => fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+
+    let res;
+    try {
+      res = await attempt({ ...body, think: false });
+      // Older Ollama builds / some models reject the think flag outright.
+      if (res.status === 400 && /think/i.test(await res.clone().text().catch(() => ''))) {
+        res = await attempt(body);
+      }
+    } catch (e) {
+      if (e?.name === 'AbortError') return { ok: true, text: '', aborted: true };
+      return {
+        ok: false,
+        error: `Could not reach Ollama at ${ollamaUrl}.`,
+        hint: 'Is Ollama running? Start it (or fix the URL in settings), then try again.',
+      };
+    }
+    if (res.status === 403) {
+      return { ok: false, error: 'Ollama rejected the request (403 — CORS).', hint: CORS_HINT };
+    }
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      return { ok: false, error: `Ollama error ${res.status}: ${truncate(text, 200)}` };
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    let full = '';
+    for (;;) {
+      let chunk;
+      try { chunk = await reader.read(); } catch { break; /* aborted mid-stream */ }
+      if (chunk.done) break;
+      buf += decoder.decode(chunk.value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let piece;
+        try { piece = JSON.parse(line)?.message?.content || ''; } catch { piece = ''; }
+        if (piece) {
+          full += piece;
+          try { onDelta?.(piece, full); } catch { /* listener gone */ }
+        }
       }
     }
-  }
-  const out = full.trim();
-  if (signal?.aborted) return { ok: true, text: out, aborted: true, backend: `Ollama · ${chat}` };
-  if (!out) return { ok: false, error: 'Ollama returned an empty response.' };
-  return { ok: true, text: out, backend: `Ollama · ${chat}` };
+    const out = full.trim();
+    if (signal?.aborted) return { ok: true, text: out, aborted: true, backend: `Ollama · ${chat}` };
+    if (!out) return { ok: false, error: 'Ollama returned an empty response.' };
+    return { ok: true, text: out, backend: `Ollama · ${chat}` };
+  } finally { finishActivity(); }
 }
 
 // One non-streaming chat turn with tool definitions (Ollama's native tool
 // calling). Returns the assistant message, whose tool_calls the caller runs.
-export async function chatTools(messages, tools, { temperature = 0.2, numCtx = NUM_CTX, signal } = {}) {
+export async function chatTools(messages, tools, { temperature = 0.2, numCtx: wantedCtx = NUM_CTX, signal } = {}) {
   const { ollamaUrl } = await getSettings();
-  const { chat } = await resolveModels();
-  let res;
+  const { chat, numCtx } = await resolveModels({ numCtx: wantedCtx });
+  const finishActivity = beginModelActivity('Research Trail', chat, ollamaUrl);
   try {
-    res = await fetch(`${ollamaUrl.replace(/\/+$/, '')}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: chat, messages, tools, stream: false, think: false, options: { temperature, num_ctx: numCtx } }),
-      signal,
-    });
-  } catch (e) {
-    if (e?.name === 'AbortError') throw e;
-    throw new Error(`Could not reach Ollama at ${ollamaUrl}. Is it running?`);
-  }
-  if (res.status === 403) throw new Error('Ollama rejected the request (403 — CORS). ' + CORS_HINT);
-  if (!res.ok) throw new Error(`Ollama error ${res.status}: ${truncate(await res.text().catch(() => ''), 200)}`);
-  const data = await res.json();
-  return { message: data.message || { role: 'assistant', content: '' }, model: chat };
+    let res;
+    try {
+      res = await fetch(`${ollamaUrl.replace(/\/+$/, '')}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: chat, messages, tools, stream: false, think: false, options: { temperature, num_ctx: numCtx } }),
+        signal,
+      });
+    } catch (e) {
+      if (e?.name === 'AbortError') throw e;
+      throw new Error(`Could not reach Ollama at ${ollamaUrl}. Is it running?`);
+    }
+    if (res.status === 403) throw new Error('Ollama rejected the request (403 — CORS). ' + CORS_HINT);
+    if (!res.ok) throw new Error(`Ollama error ${res.status}: ${truncate(await res.text().catch(() => ''), 200)}`);
+    const data = await res.json();
+    return { message: data.message || { role: 'assistant', content: '' }, model: chat };
+  } finally { finishActivity(); }
 }
 
 export async function embed(text) {
   const { ollamaUrl } = await getSettings();
   const { embed: embedModel } = await resolveModels();
-  // Newer Ollama versions use /api/embed; older ones use /api/embeddings.
-  let res = await fetch(`${ollamaUrl}/api/embed`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: embedModel, input: text }),
-    signal: AbortSignal.timeout(120000),
-  });
-  if (res.status === 404) {
-    res = await fetch(`${ollamaUrl}/api/embeddings`, {
+  const finishActivity = beginModelActivity('Research Trail', embedModel, ollamaUrl);
+  try {
+    // Newer Ollama versions use /api/embed; older ones use /api/embeddings.
+    let res = await fetch(`${ollamaUrl}/api/embed`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: embedModel, prompt: text }),
+      body: JSON.stringify({ model: embedModel, input: text }),
       signal: AbortSignal.timeout(120000),
     });
-  }
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`Ollama embed failed (${res.status}): ${truncate(body, 200)}`);
-  }
-  const data = await res.json();
-  if (data.embeddings?.[0]) return data.embeddings[0];
-  if (data.embedding) return data.embedding;
-  throw new Error('Ollama embed returned no embedding');
+    if (res.status === 404) {
+      res = await fetch(`${ollamaUrl}/api/embeddings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: embedModel, prompt: text }),
+        signal: AbortSignal.timeout(120000),
+      });
+    }
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`Ollama embed failed (${res.status}): ${truncate(body, 200)}`);
+    }
+    const data = await res.json();
+    if (data.embeddings?.[0]) return data.embeddings[0];
+    if (data.embedding) return data.embedding;
+    throw new Error('Ollama embed returned no embedding');
+  } finally { finishActivity(); }
 }
 
 // Embed several texts in one request — one model load instead of N.
 export async function embedBatch(texts) {
   const { ollamaUrl } = await getSettings();
   const { embed: embedModel } = await resolveModels();
-  const res = await fetch(`${ollamaUrl}/api/embed`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: embedModel, input: texts }),
-    signal: AbortSignal.timeout(300000),
-  });
-  if (res.status === 404) {
-    // Legacy Ollama without /api/embed: fall back to one-at-a-time.
-    const out = [];
-    for (const t of texts) out.push(await embed(t));
-    return out;
-  }
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`Ollama embed failed (${res.status}): ${truncate(body, 200)}`);
-  }
-  const data = await res.json();
-  if (Array.isArray(data.embeddings)) return data.embeddings;
-  throw new Error('Ollama embed returned no embeddings');
+  const finishActivity = beginModelActivity('Research Trail', embedModel, ollamaUrl);
+  try {
+    const res = await fetch(`${ollamaUrl}/api/embed`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: embedModel, input: texts }),
+      signal: AbortSignal.timeout(300000),
+    });
+    if (res.status === 404) {
+      // Legacy Ollama without /api/embed: fall back to one-at-a-time.
+      const out = [];
+      for (const t of texts) out.push(await embed(t));
+      return out;
+    }
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`Ollama embed failed (${res.status}): ${truncate(body, 200)}`);
+    }
+    const data = await res.json();
+    if (Array.isArray(data.embeddings)) return data.embeddings;
+    throw new Error('Ollama embed returned no embeddings');
+  } finally { finishActivity(); }
 }
 
 // Errors that mean "Ollama isn't reachable right now" — jobs should stay

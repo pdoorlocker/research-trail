@@ -109,6 +109,7 @@ export const DEFAULT_SETTINGS = {
   ollamaUrl: 'http://localhost:11434',
   chatModel: 'llama3.1',
   embedModel: 'nomic-embed-text',
+  shareLoadedModel: true, // reuse a chat model another app already has loaded, at its context size
   simThreshold: 0.72,
   captureText: true,
   aiPaused: false,

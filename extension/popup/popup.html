@@ -44,7 +44,7 @@
 
   <!-- Where to go next. -->
   <button id="resume-btn" class="resume" hidden>
-    <span class="resume-label">Resume</span>
+    <span id="resume-label" class="resume-label">Resume</span>
     <span id="resume-title"></span>
     <span id="resume-where"></span>
   </button>
@@ -53,9 +53,11 @@
     <button id="open-evidence-btn">Board</button>
     <button id="panel-btn">Side panel</button>
   </div>
+  <button id="archived-btn" class="archive-link">Archived research</button>
 
   <footer>
     <span id="ai-status" class="ai-status">Checking Ollama…</span>
+    <button id="ai-run" class="ai-run" hidden>Run AI</button>
     <span class="keys">Ctrl+Shift+S star</span>
   </footer>
   <div id="ollama-hint" class="hint" hidden></div>

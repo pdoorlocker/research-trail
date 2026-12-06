@@ -1,3 +1,4 @@
+import { beginModelActivity } from '../lib/model-activity.js';
 // Amtshelfer module — background half.
 //
 // Paragraph-level DE→EN translation, Explain, gists, and the ask-the-page
@@ -353,35 +354,38 @@ function ollamaChat(system, user, s, temperature, format, onDelta, signal) {
 // Research Trail's shared Ollama config (resolveModels picks an installed
 // chat model, so a stale configured name doesn't break translation).
 async function ollamaMessages(messages, s, temperature, format, onDelta, signal) {
-  const { chat } = await resolveModels();
-  const url = s.ollamaUrl.replace(/\/+$/, '') + '/api/chat';
-  const body = {
-    model: chat,
-    stream: true,
-    // Same window as the rest of the extension (lib/ollama.js NUM_CTX): a
-    // different size makes Ollama reload the model between features.
-    options: { temperature, num_ctx: 16384 },
-    messages,
-  };
-  if (format) body.format = format;
-
-  let res = await ollamaFetch(url, { ...body, think: false }, onDelta, signal);
-  if (res.retryWithoutThink) res = await ollamaFetch(url, body, onDelta, signal);
-  if (res.error) return res;
-
-  if (res.status === 403) {
-    return {
-      ok: false,
-      error: 'Ollama rejected the request (403 — CORS).',
-      hint: 'Run once in Terminal:  launchctl setenv OLLAMA_ORIGINS "chrome-extension://*"  then quit and restart Ollama.',
+  const { chat, numCtx } = await resolveModels();
+  const finishActivity = beginModelActivity('Translator', chat, s.ollamaUrl);
+  try {
+    const url = s.ollamaUrl.replace(/\/+$/, '') + '/api/chat';
+    const body = {
+      model: chat,
+      stream: true,
+      // Same window as the rest of the extension (lib/ollama.js): a different
+      // size makes Ollama reload the model between features.
+      options: { temperature, num_ctx: numCtx },
+      messages,
     };
-  }
-  if (!res.okStatus) {
-    return { ok: false, error: `Ollama error ${res.status}: ${res.text.slice(0, 200)}` };
-  }
-  const out = res.text.trim();
-  if (!out) return { ok: false, error: 'Ollama returned an empty response.' };
-  return { ok: true, text: out, backend: 'Ollama · ' + chat };
+    if (format) body.format = format;
+
+    let res = await ollamaFetch(url, { ...body, think: false }, onDelta, signal);
+    if (res.retryWithoutThink) res = await ollamaFetch(url, body, onDelta, signal);
+    if (res.error) return res;
+
+    if (res.status === 403) {
+      return {
+        ok: false,
+        error: 'Ollama rejected the request (403 — CORS).',
+        hint: 'Run once in Terminal:  launchctl setenv OLLAMA_ORIGINS "chrome-extension://*"  then quit and restart Ollama.',
+      };
+    }
+    if (!res.okStatus) {
+      return { ok: false, error: `Ollama error ${res.status}: ${res.text.slice(0, 200)}` };
+    }
+    const out = res.text.trim();
+    if (!out) return { ok: false, error: 'Ollama returned an empty response.' };
+    return { ok: true, text: out, backend: 'Ollama · ' + chat };
+  } finally { finishActivity(); }
 }
 
 // Wraps fetch so the caller gets a uniform shape; flags the "model does not

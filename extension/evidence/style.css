@@ -411,6 +411,9 @@ main.panel-idle>#inspector,main.panel-idle>#side-splitter{display:none}
 .card:hover .card-resize,.card.selected .card-resize{opacity:.7}
 .card-resize:hover{opacity:1!important}
 
+.workspace-archive-notice{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0;padding:8px 10px;border-left:2px solid var(--green);background:var(--card);font-size:12px;color:var(--muted)}
+.workspace-archive-notice a{margin-left:auto;white-space:nowrap}
+
 /* ---------- Desk: the board full screen, nothing else ---------- */
 body.desk header,body.desk #header-splitter,body.desk .board-bar,body.desk #authorbar,body.desk .canvas-footer,
 body.desk main>aside,body.desk #side-splitter,body.desk #outline-view,body.desk #source-list,body.desk #walkthrough{display:none!important}

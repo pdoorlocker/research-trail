@@ -1,6 +1,7 @@
 // Research Trail — journey page: graph, timeline, drawer, settings, exports.
 
 import * as db from '../lib/db.js';
+import { isArchived, isScratchWorkspace } from '../lib/workspaces.js';
 import {
   baseDomain, formatDuration, faviconUrl, getSettings, saveSettings, truncate,
   makeConnectorClassifier, thinPage, isEmbeddable, isFillerPage,
@@ -58,6 +59,7 @@ function isScratchJourney(j) {
 // ---------- Bootstrap ----------
 
 async function init() {
+  const launchParams = new URLSearchParams(location.search);
   $('evidence-board-btn').onclick = () => {
     if(journey) location.href = '../evidence/index.html?' + new URLSearchParams({j:journey.id});
   };
@@ -65,6 +67,7 @@ async function init() {
     if(journey) location.href = '../evidence/index.html?' + new URLSearchParams({j:journey.id,walk:'1'});
   };
   wireTopbar();
+  wireArchive();
   wireDrawer();
   wireSettings();
   wirePreview();
@@ -84,23 +87,11 @@ async function init() {
   };
 
   const journeys = (await db.getAll('journeys')).sort((a, b) => b.createdAt - a.createdAt);
-  const requested = new URLSearchParams(location.search).get('j');
-  const current = journeys.find((j) => j.id === requested) || journeys[0] || null;
-
+  const requested = launchParams.get('j');
+  const current = journeys.find((j) => j.id === requested)
+    || journeys.find((j) => !isArchived(j)) || journeys[0] || null;
   const select = $('journey-select');
-  select.textContent = '';
-  for (const j of journeys) {
-    const opt = document.createElement('option');
-    opt.value = j.id;
-    opt.textContent = j.name;
-    select.appendChild(opt);
-  }
-  if (!journeys.length) {
-    const opt = document.createElement('option');
-    opt.textContent = 'No journeys yet';
-    select.appendChild(opt);
-    select.disabled = true;
-  }
+  await refreshJourneyPicker(current?.id);
   select.onchange = () => switchJourney(select.value);
 
   if (current) {
@@ -110,12 +101,13 @@ async function init() {
     $('empty-state').hidden = false;
     renderAsk();
   }
+  if (launchParams.get('archived')) await openArchived();
   // Deep link from the side panel's Ask button: land straight in the conversation.
-  if (new URLSearchParams(location.search).get('ask')) activateTab('ask');
+  if (launchParams.get('ask')) activateTab('ask');
 
   // Arriving via a suggestion notification (?suggest=<id>): jump straight
   // into the split preview, switching workspaces first if needed.
-  const suggestId = new URLSearchParams(location.search).get('suggest');
+  const suggestId = launchParams.get('suggest');
   if (suggestId) {
     const res = await send({ type: 'list-suggestions' });
     const s = (res.suggestions || []).find((x) => x.id === suggestId);
@@ -129,7 +121,12 @@ async function init() {
   }
 
   chrome.runtime.onMessage.addListener((msg) => {
-    if (msg.type === 'trail-updated' && msg.journeyId === journey?.id) scheduleReload();
+    if (msg.type === 'trail-updated') {
+      searchIndex = null;
+      refreshJourneyPicker(journey?.id);
+      if ($('archived-modal').open) renderArchivedList();
+      if (msg.journeyId === journey?.id) scheduleReload();
+    }
     if (msg.type === 'tabs-updated' && journey) scheduleReload();
   });
   pollJobStatus();
@@ -138,18 +135,7 @@ async function init() {
 
 async function switchJourney(id) {
   history.replaceState(null, '', `?j=${id}`);
-  // Splits and promotions mint workspaces mid-session — keep the picker honest.
-  const select = $('journey-select');
-  if (![...select.options].some((o) => o.value === id)) {
-    const j = await db.get('journeys', id);
-    if (j) {
-      const opt = document.createElement('option');
-      opt.value = id;
-      opt.textContent = j.name;
-      select.prepend(opt);
-    }
-  }
-  select.value = id;
+  await refreshJourneyPicker(id);
   selectedNodeId = null;
   connectFromId = null;
   selectedTopicId = null;
@@ -208,7 +194,10 @@ async function loadData(id) {
     ? await send({ type: 'tab-map' })
     : { byNode: {}, activeNodeId: null };
   const chip = $('status-chip');
-  if (state.activeJourneyId === id) {
+  if (isArchived(journey)) {
+    chip.textContent = 'archived';
+    chip.className = 'chip';
+  } else if (state.activeJourneyId === id) {
     chip.textContent = state.paused ? 'paused' : '● recording';
     chip.className = state.paused ? 'chip' : 'chip recording';
   } else {
@@ -216,10 +205,12 @@ async function loadData(id) {
     chip.className = 'chip';
   }
 
+  renderArchiveState();
+
   // Pages summarized before handles existed: ask for a backfill once.
   // Not for Scratch — the condition matches excerpt-only pages, and lite
   // mode deliberately avoids spending the chat model on ambient browsing.
-  if (!scratch && !hooksRequested.has(id)
+  if (!scratch && !isArchived(journey) && !hooksRequested.has(id)
       && allNodes.filter((n) => (n.summary?.length || n.excerpt) && !n.hook).length >= 2) {
     hooksRequested.add(id);
     send({ type: 'refresh-hooks', journeyId: id });
@@ -235,7 +226,7 @@ async function loadData(id) {
   }
 
   // Split suggestions live on named workspaces only.
-  if (!scratch && !previewActive) {
+  if (!scratch && !isArchived(journey) && !previewActive) {
     const res = await send({ type: 'list-suggestions', journeyId: id });
     renderSuggestStrip(res.suggestions?.[0] || null);
   } else {
@@ -277,6 +268,153 @@ async function loadData(id) {
   }
 }
 
+// ---------- Archive and return ----------
+// Looking at a workspace never changes where capture goes. Resuming is an
+// explicit background action; archives remain available to global search.
+
+async function refreshJourneyPicker(currentId) {
+  const journeys = (await db.getAll('journeys')).sort((a, b) => b.createdAt - a.createdAt);
+  const select = $('journey-select');
+  select.textContent = '';
+  const add = (j, parent = select) => {
+    const option = document.createElement('option');
+    option.value = j.id;
+    option.textContent = j.name;
+    parent.appendChild(option);
+  };
+  for (const j of journeys.filter((j) => !isArchived(j))) add(j);
+  const inspected = journeys.find((j) => j.id === currentId && isArchived(j));
+  if (inspected) {
+    const group = document.createElement('optgroup');
+    group.label = 'Archived · viewing only';
+    add(inspected, group);
+    select.appendChild(group);
+  }
+  select.disabled = !select.options.length;
+  if (select.disabled) {
+    const option = document.createElement('option');
+    option.textContent = 'No workspaces yet';
+    select.appendChild(option);
+  }
+  if (currentId) select.value = currentId;
+}
+
+function renderArchiveState() {
+  const archived = isArchived(journey);
+  $('archive-btn').hidden = !journey || archived || isScratchWorkspace(journey);
+  $('archive-banner').hidden = !archived;
+  if (archived) {
+    $('archive-date').textContent = `Archived ${new Date(journey.archivedAt).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}`;
+    $('archive-note').textContent = journey.closingNote || 'No closing note was added.';
+    $('archive-note-date').hidden = !journey.closingNote || !journey.closingNoteAt;
+    $('archive-note-date').textContent = journey.closingNote && journey.closingNoteAt
+      ? `Closing note recorded ${new Date(journey.closingNoteAt).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}`
+      : '';
+  }
+}
+
+let archivedListRender = 0;
+async function renderArchivedList() {
+  const render = ++archivedListRender;
+  const query = $('archived-search').value.trim().toLocaleLowerCase();
+  const terms = query.split(/\s+/).filter(Boolean);
+  const archived = (await db.getAll('journeys')).filter(isArchived)
+    .sort((a, b) => b.archivedAt - a.archivedAt);
+  if (render !== archivedListRender) return;
+  const matches = archived.filter((j) => terms.every((term) => `${j.name} ${j.closingNote || ''}`.toLocaleLowerCase().includes(term)));
+  const list = $('archived-list');
+  list.textContent = '';
+  if (!matches.length) {
+    const empty = document.createElement('p');
+    empty.className = 'archive-empty muted';
+    empty.textContent = archived.length ? 'No archived research matches.' : 'Nothing archived yet. Archive a workspace when you’re ready to put it away.';
+    list.appendChild(empty);
+  }
+  for (const j of matches) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'archived-item';
+    const title = document.createElement('strong');
+    title.textContent = j.name;
+    const date = document.createElement('span');
+    date.className = 'muted small';
+    date.textContent = `Archived ${new Date(j.archivedAt).toLocaleDateString()}`;
+    const note = document.createElement('p');
+    note.textContent = j.closingNote || 'No closing note';
+    const open = document.createElement('span');
+    open.className = 'archived-open';
+    open.textContent = 'Read investigation →';
+    item.append(title, date, note);
+    if (j.closingNote && j.closingNoteAt) {
+      const noteDate = document.createElement('span');
+      noteDate.className = 'muted small';
+      noteDate.textContent = `Closing note recorded ${new Date(j.closingNoteAt).toLocaleDateString()}`;
+      item.appendChild(noteDate);
+    }
+    item.appendChild(open);
+    item.onclick = async () => {
+      $('archived-modal').close();
+      await switchJourney(j.id);
+    };
+    list.appendChild(item);
+  }
+}
+
+async function openArchived() {
+  $('archived-search').value = '';
+  await renderArchivedList();
+  if (!$('archived-modal').open) $('archived-modal').showModal();
+  $('archived-search').focus();
+}
+
+function wireArchive() {
+  $('archived-btn').onclick = openArchived;
+  $('archived-close').onclick = () => $('archived-modal').close();
+  $('archived-search').oninput = renderArchivedList;
+  $('archive-btn').onclick = () => {
+    if (!journey || isArchived(journey) || isScratchWorkspace(journey)) return;
+    $('archive-title').textContent = `Archive “${journey.name}”`;
+    $('closing-note').value = journey.closingNote || '';
+    $('archive-error').hidden = true;
+    $('archive-modal').showModal();
+    $('closing-note').focus();
+  };
+  $('archive-cancel').onclick = () => $('archive-modal').close();
+  $('archive-form').onsubmit = async (event) => {
+    event.preventDefault();
+    const button = $('archive-confirm');
+    button.disabled = true;
+    try {
+      const result = await send({ type: 'archive-workspace', journeyId: journey.id, closingNote: $('closing-note').value.trim() });
+      if (result?.error || !result?.ok) throw new Error(result?.error || 'Could not archive this workspace.');
+      $('archive-modal').close();
+      await refreshJourneyPicker(journey.id);
+      await loadData(journey.id);
+      toast('Workspace archived. Your research is kept here.');
+    } catch (error) {
+      $('archive-error').textContent = error.message;
+      $('archive-error').hidden = false;
+    } finally {
+      button.disabled = false;
+    }
+  };
+  $('resume-research-btn').onclick = async () => {
+    const button = $('resume-research-btn');
+    button.disabled = true;
+    try {
+      const result = await send({ type: 'resume-workspace', journeyId: journey.id });
+      if (result?.error || !result?.ok) throw new Error(result?.error || 'Could not resume this workspace.');
+      await refreshJourneyPicker(journey.id);
+      await loadData(journey.id);
+      toast(`Recording into ${journey.name}.`);
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+
 // ---------- Search ----------
 // One box, every workspace: matches hooks, titles, summaries, notes, tags,
 // hosts and URLs. Picking a result jumps there — switching workspace (and
@@ -289,7 +427,7 @@ let searchTimer = null;
 async function buildSearchIndex() {
   if (searchIndex && Date.now() - searchIndexAt < 30000) return searchIndex;
   const [allN, allJ] = await Promise.all([db.getAll('nodes'), db.getAll('journeys')]);
-  const wsName = new Map(allJ.map((j) => [j.id, j.name]));
+  const wsName = new Map(allJ.map((j) => [j.id, (isArchived(j) ? 'Archived · ' : '') + j.name]));
   searchIndex = allN.map((n) => ({
     id: n.id,
     journeyId: n.journeyId,
@@ -311,7 +449,7 @@ function searchScore(entry, terms) {
   let score = 0;
   const fields = [
     [entry.hook, 4], [entry.title, 3], [entry.tags, 2], [entry.notes, 2],
-    [entry.summary, 1], [entry.host, 1], [entry.url, 0.5],
+    [entry.summary, 1], [entry.host, 1], [entry.url, 0.5], [entry.ws, 1],
   ];
   for (const term of terms) {
     let termScore = 0;
@@ -430,7 +568,7 @@ function wireSearch() {
     if (e.key !== '/') return;
     const t = document.activeElement;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-    if ($('settings-modal').open || $('edge-modal').open) return;
+    if (document.querySelector('dialog[open]')) return;
     e.preventDefault();
     input.focus();
   });
@@ -725,7 +863,7 @@ function wireTopbar() {
     const t = document.activeElement;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
     if (!cy || !journey) return;
-    if ($('settings-modal').open || $('edge-modal').open) return;
+    if (document.querySelector('dialog[open]')) return;
     const selected = cy.nodes(':selected');
     if (!selected.length) return;
     e.preventDefault();
@@ -890,31 +1028,52 @@ function renderAiStrip(s) {
   const strip = $('ai-strip');
   const text = $('ai-strip-text');
   const toggle = $('ai-strip-toggle');
-  if (s.aiPaused && (s.pending || s.errored)) {
+  const jobs = (n) => `${n} job${n === 1 ? '' : 's'}`;
+  const working = () => {
+    const verb = s.current ? (JOB_VERBS[s.current.type] || (() => 'working'))(s.current.title) : 'warming up';
+    const left = s.pending ? ` · ${jobs(s.pending)} left` : '';
+    return s.ok
+      ? `AI working: ${verb}${left}.`
+      : `${s.pending} AI job${s.pending === 1 ? '' : 's'} waiting for Ollama to come back.`;
+  };
+  // Manual AI mode (settings.aiPaused): background work waits for "Run AI".
+  let action;
+  if (s.aiPaused && s.aiManualRun && (s.pending || s.current)) {
     strip.hidden = false;
-    strip.classList.add('paused');
-    text.textContent = `AI paused — ${s.pending} job${s.pending === 1 ? '' : 's'} waiting. Your computer is all yours.`;
-    toggle.textContent = 'Resume AI';
+    strip.classList.remove('paused');
+    text.textContent = `${working()} Stop whenever you need the machine back.`;
+    toggle.textContent = 'Stop';
+    action = 'stop';
+  } else if (s.aiPaused && (s.pending || s.errored || s.current)) {
+    strip.hidden = false;
+    strip.classList.toggle('paused', !s.current);
+    text.textContent = s.current
+      ? `${working()} Other AI work waits for you.`
+      : `Manual AI: ${jobs(s.pending)} waiting. Nothing runs until you press Run AI.`;
+    toggle.textContent = 'Run AI';
+    action = 'run';
   } else if (s.pending || s.current) {
     strip.hidden = false;
     strip.classList.remove('paused');
-    const verb = s.current ? (JOB_VERBS[s.current.type] || (() => 'working'))(s.current.title) : 'warming up';
-    const left = s.pending ? ` · ${s.pending} job${s.pending === 1 ? '' : 's'} left` : '';
     text.textContent = s.ok
-      ? `AI working: ${verb}${left}. This uses your local Ollama — pause it if the machine feels slow.`
-      : `${s.pending} AI job${s.pending === 1 ? '' : 's'} waiting for Ollama to come back.`;
-    toggle.textContent = 'Pause AI';
+      ? `${working()} This uses your local Ollama. Switch to manual to run AI only when you say so.`
+      : working();
+    toggle.textContent = 'Manual AI';
+    action = 'manual';
   } else {
     strip.hidden = true;
   }
+  toggle.hidden = action === 'run' && !s.pending;
   toggle.onclick = async () => {
-    const cur = await getSettings();
-    await saveSettings({ aiPaused: !cur.aiPaused });
-    if (!cur.aiPaused) {
-      toast('AI paused — the job Ollama is mid-way through will still finish, then everything waits.');
-    } else {
-      await send({ type: 'retry-jobs' });
-      toast('AI resumed.');
+    if (action === 'manual') {
+      await saveSettings({ aiPaused: true });
+      toast('Manual AI on: the job Ollama is on will finish, then new AI work waits until you press Run AI.');
+    } else if (action === 'run') {
+      const res = await send({ type: 'run-ai-now' });
+      toast(res.pending ? `Running ${jobs(res.pending)}. AI stops again when the queue is empty.` : 'Nothing waiting.');
+    } else if (action === 'stop') {
+      await send({ type: 'stop-ai-run' });
+      toast('Stopped. The job Ollama is on will finish, then the rest waits.');
     }
     pollJobStatus();
   };
@@ -2385,6 +2544,11 @@ function buildMarkdown() {
   const lines = [`# ${journey.name}`, ''];
   const started = new Date(journey.createdAt).toLocaleString();
   lines.push(`*Started ${started} · ${nodes.length} pages · ${edges.length} connections*`, '');
+  if (isArchived(journey)) lines.push(`*Archived ${new Date(journey.archivedAt).toLocaleString()}*`, '');
+  if (journey.closingNote) {
+    lines.push('## Closing note', '', journey.closingNote, '');
+    if (journey.closingNoteAt) lines.push(`*Recorded ${new Date(journey.closingNoteAt).toLocaleString()}*`, '');
+  }
 
   if (journey.synthesis?.text) {
     lines.push('## Synthesis', '', journey.synthesis.text, '');
@@ -2464,6 +2628,7 @@ function wireSettings() {
       ollamaUrl: $('s-url').value.trim().replace(/\/$/, ''),
       chatModel: $('s-chat').value.trim(),
       embedModel: $('s-embed').value.trim(),
+      shareLoadedModel: $('s-share-model').checked,
       simThreshold: parseFloat($('s-threshold').value),
       captureText: $('s-capture-text').checked,
       aiPaused: $('s-ai-paused').checked,
@@ -2536,6 +2701,7 @@ async function openSettings() {
   $('s-url').value = s.ollamaUrl;
   $('s-chat').value = s.chatModel;
   $('s-embed').value = s.embedModel;
+  $('s-share-model').checked = s.shareLoadedModel !== false;
   $('s-threshold').value = s.simThreshold;
   $('s-threshold-val').textContent = s.simThreshold;
   $('s-capture-text').checked = s.captureText;
@@ -2558,7 +2724,7 @@ async function openSettings() {
       list.appendChild(opt);
     }
     // Model names may carry a tag (llama3.1:latest); match on the base name.
-    const have = (name) => res.models.some((m) => m === name || m.split(':')[0] === name.split(':')[0]);
+    const have = (name) => res.models.some((m) => m === name || m === `${name}:latest`);
     const missing = [s.chatModel, s.embedModel].filter((m) => m && !have(m));
     if (res.models.length && missing.length && res.resolved) {
       status.textContent =

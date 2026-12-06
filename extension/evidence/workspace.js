@@ -1,4 +1,5 @@
 import * as db from '../lib/db.js';
+import { isArchived } from '../lib/workspaces.js';
 import * as opener from './open.js';
 
 export const emptyBoard = (title = 'What am I trying to establish?') => ({
@@ -6,7 +7,9 @@ export const emptyBoard = (title = 'What am I trying to establish?') => ({
 });
 
 export async function createBoard(journeyId, content = emptyBoard()) {
-  if (!await db.get('journeys', journeyId)) throw new Error('This workspace no longer exists.');
+  const journey = await db.get('journeys', journeyId);
+  if (!journey) throw new Error('This workspace no longer exists.');
+  if (isArchived(journey)) throw new Error('Resume research before creating a new evidence board in this workspace.');
   return db.put('evidenceBoards', {
     id: crypto.randomUUID(), journeyId, content, revision: 0,
     createdAt: Date.now(), updatedAt: Date.now(),
@@ -24,7 +27,10 @@ export async function openWorkspace(params) {
   const remembered = await globalThis.chrome?.storage?.local.get('lastBoardByJourney').then(r => r.lastBoardByJourney?.[journeyId]).catch(() => null);
   let record = boards.find(b => b.id === (params.get('b') || remembered))
     || [...boards].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
-  if (!record) { record = await createBoard(journeyId, emptyBoard(journey.name)); boards = [record]; }
+  if (!record) {
+    if (isArchived(journey)) throw new Error('This archived workspace has no evidence boards. Open its browsing trail to review or resume research.');
+    record = await createBoard(journeyId, emptyBoard(journey.name)); boards = [record];
+  }
   return { journey, boards, record };
 }
 
@@ -83,7 +89,9 @@ export function noteCard(capture, position) {
 }
 
 export async function saveJot(journeyId, text, page = {}) {
-  if (!await db.get('journeys', journeyId)) throw new Error('Choose a workspace first.');
+  const journey = await db.get('journeys', journeyId);
+  if (!journey) throw new Error('Choose a workspace first.');
+  if (isArchived(journey)) throw new Error('Resume research before saving new evidence to this workspace.');
   const url = /^https?:/.test(page.url || '') ? page.url : '';
   return db.put('evidenceCaptures', {
     id: crypto.randomUUID(), journeyId, kind: 'note', view: 'jot', title: text.trim().slice(0, 2000), quote: '',
@@ -132,6 +140,9 @@ export { lastVisit };
 // A passage picked from the text saved when a page was visited, without
 // reopening it. Anchored in that text; flagged as possibly out of date.
 export async function savePickedPassage(journeyId, page, quote, prefix = '', suffix = '') {
+  const journey = await db.get('journeys', journeyId);
+  if (!journey) throw new Error('Choose a workspace before saving evidence.');
+  if (isArchived(journey)) throw new Error('Resume research before saving new evidence to this workspace.');
   const when = lastVisit(page);
   const capture = {
     id: crypto.randomUUID(), journeyId, pageId: page.id, url: page.url, frameUrl: page.url,

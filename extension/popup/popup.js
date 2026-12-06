@@ -1,5 +1,6 @@
 import * as db from '../lib/db.js';
 import { workspaceSort } from '../lib/util.js';
+import { isArchived } from '../lib/workspaces.js';
 import { openBoard, resumeBoard, lastBoard } from '../evidence/open.js';
 
 // The popup answers three things, in the order you reach for them:
@@ -52,7 +53,7 @@ $('ws-toggle').onclick = () => setMenu($('ws-menu').hidden);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('ws-menu').hidden) { e.preventDefault(); setMenu(false); } });
 
 async function renderWorkspaceList() {
-  const journeys = (await db.getAll('journeys')).sort(workspaceSort);
+  const journeys = (await db.getAll('journeys')).filter((j) => !isArchived(j)).sort(workspaceSort);
   const list = $('ws-list');
   list.textContent = '';
   for (const j of journeys) {
@@ -69,7 +70,14 @@ async function renderWorkspaceList() {
     count.textContent = j.id === state?.activeJourneyId ? '✓' : pages ? `${pages} page${pages === 1 ? '' : 's'}` : '';
     item.append(name, count);
     item.onclick = async () => {
-      if (j.id !== state?.activeJourneyId) await send({ type: 'switch-workspace', journeyId: j.id });
+      if (j.id !== state?.activeJourneyId) {
+        const result = await send({ type: 'switch-workspace', journeyId: j.id });
+        if (result?.error) {
+          await renderWorkspaceList();
+          $('ws-meta').textContent = result.error;
+          return;
+        }
+      }
       setMenu(false);
       renderWorkspace();
       renderResume();
@@ -189,12 +197,19 @@ document.addEventListener('click', (e) => { if (!e.target.closest('.more-wrap'))
 // you to Scratch) and lands on the exact view you left.
 async function renderResume() {
   const last = await lastBoard();
-  $('resume-btn').hidden = !last;
-  if (!last) return;
+  const workspace = last?.journeyId && await db.get('journeys', last.journeyId);
+  $('resume-btn').hidden = !workspace;
+  if (!workspace) return;
+  $('resume-label').textContent = isArchived(workspace) ? 'View archived board' : 'Resume';
   $('resume-title').textContent = last.title === 'What am I trying to establish?' ? 'Untitled question' : last.title;
-  $('resume-where').textContent = `${last.journeyName} · Alt+Shift+R`;
+  $('resume-where').textContent = `${workspace.name} · Alt+Shift+R`;
   $('resume-btn').onclick = () => resumeBoard().finally(() => window.close());
 }
+
+$('archived-btn').onclick = () => {
+  chrome.tabs.create({ url: chrome.runtime.getURL('journey/journey.html?archived=1') });
+  window.close();
+};
 
 $('panel-btn').onclick = async () => {
   const win = await chrome.windows.getCurrent();
@@ -210,8 +225,19 @@ async function renderAi() {
     const status = await send({ type: 'ollama-status' });
     if (status.ok) {
       el.className = 'ai-status ok';
-      el.textContent = status.aiPaused ? `AI paused · ${status.pending} queued`
-        : status.pending ? `Ollama ready · ${status.pending} queued` : 'Ollama ready';
+      const running = status.aiManualRun && (status.pending || status.current);
+      el.textContent = !status.aiPaused
+        ? (status.pending ? `Ollama ready · ${status.pending} queued` : 'Ollama ready')
+        : running ? `AI running · ${status.pending} left`
+        : status.pending ? `Manual AI · ${status.pending} waiting` : 'Manual AI';
+      // Manual AI mode: background work waits for this button.
+      const run = $('ai-run');
+      run.hidden = !status.aiPaused || !(status.pending || running);
+      run.textContent = running ? 'Stop' : 'Run AI';
+      run.onclick = async () => {
+        await send({ type: running ? 'stop-ai-run' : 'run-ai-now' });
+        renderAi();
+      };
       return;
     }
   } catch { /* fall through */ }
@@ -226,3 +252,10 @@ renderWorkspace();
 renderPage();
 renderResume();
 renderAi();
+
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg.type !== 'trail-updated') return;
+  renderWorkspace();
+  renderResume();
+  if (!$('ws-menu').hidden) renderWorkspaceList();
+});

@@ -4,6 +4,8 @@
 // Stores:
 //   journeys: { id, name, status: 'active'|'paused'|'done', createdAt, endedAt,
 //               synthesis: { text, updatedAt } | null }
+//   Workspace archives add archivedAt (null when resumed), closingNote and
+//   closingNoteAt. These fields travel in existing exports and backups.
 //   nodes:    { id, journeyId, url, host, title, excerpt, text,
 //               visits: [{ at, from }], timeSpent, summary: [..], tags: [..],
 //               embedding: [..] | null, notes, highlights: [{ text, at }],
