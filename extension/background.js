@@ -14,9 +14,10 @@ import * as db from './lib/db.js';
 import { isArchived, requireCollectingWorkspace } from './lib/workspaces.js';
 import {
   canonicalUrl, hostOf, baseDomain, isCapturable, uid, cosine, truncate, getSettings,
-  makeConnectorClassifier, embedInput, isEmbeddable,
+  makeConnectorClassifier, embedInput, isEmbeddable, hasFaviconService, usableFavicon,
 } from './lib/util.js';
 import * as ollama from './lib/ollama.js';
+import { openSidePanel } from './lib/sidepanel.js';
 // Amtshelfer (DE→EN translation + Explain for Austrian gov sites) runs as a
 // self-contained module: it registers its own port listener and never touches
 // this file's message protocol.
@@ -411,8 +412,8 @@ chrome.commands.onCommand.addListener(async (command) => {
     return;
   }
   if (command === 'open-panel') {
-    const win = await chrome.windows.getLastFocused();
-    chrome.sidePanel.open({ windowId: win.id });
+    // No await before this: Firefox's sidebar needs the command's gesture.
+    openSidePanel(() => chrome.windows.getLastFocused()).catch((e) => console.warn('[Research Trail] open panel', e));
   }
 });
 
@@ -599,6 +600,22 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   const tabState = await sget('tabState', {});
   if (tabState[tabId]?.nodeId) return; // already on the map
   await adoptTab(tab, journeyId);
+});
+
+// Firefox has no /_favicon/ service for extension pages, so keep the icon
+// the tab shows for each tracked page on its node (see faviconUrl).
+async function rememberFavicon(tabId, iconUrl) {
+  const icon = usableFavicon(iconUrl);
+  if (!icon || hasFaviconService()) return;
+  const nodeId = (await sget('tabState', {}))[tabId]?.nodeId;
+  if (!nodeId) return;
+  const node = await db.get('nodes', nodeId);
+  if (!node || node.favIconUrl === icon) return;
+  await db.update('nodes', nodeId, (n) => { n.favIconUrl = icon; return n; });
+}
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.favIconUrl) rememberFavicon(tabId, changeInfo.favIconUrl).catch(() => {});
 });
 
 // ---------- Time-on-page accounting ----------
@@ -892,6 +909,9 @@ chrome.webNavigation.onCompleted.addListener(async (details) => {
   }
   const entry = tabState[details.tabId];
   if (entry?.nodeId) maybeCaptureThumb(details.tabId, entry.nodeId);
+  if (!hasFaviconService()) {
+    chrome.tabs.get(details.tabId).then((tab) => rememberFavicon(details.tabId, tab?.favIconUrl)).catch(() => {});
+  }
 });
 
 // Re-read a page that changed under a URL the map already knows (chat-style

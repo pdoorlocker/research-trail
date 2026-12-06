@@ -471,7 +471,7 @@ function buildElements() {
         // fallback needs a tight cap. Mirrors the full map.
         label: n.hook ? truncate(n.hook, 80) : truncate(n.title || host, 28),
         color: domainColor(host),
-        favicon: faviconUrl(n.url, 32),
+        favicon: faviconUrl(n.url, 32, n.favIconUrl),
         state: active ? 'active' : open ? 'open' : 'parked',
         domainKey: host,
         // Kept only for the hover preview — the node's shape stays the same

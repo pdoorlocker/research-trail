@@ -1,6 +1,7 @@
 import * as db from '../lib/db.js';
 import { workspaceSort } from '../lib/util.js';
 import { isArchived } from '../lib/workspaces.js';
+import { openSidePanel } from '../lib/sidepanel.js';
 import { openBoard, resumeBoard, lastBoard } from '../evidence/open.js';
 
 // The popup answers three things, in the order you reach for them:
@@ -212,8 +213,7 @@ $('archived-btn').onclick = () => {
 };
 
 $('panel-btn').onclick = async () => {
-  const win = await chrome.windows.getCurrent();
-  await chrome.sidePanel.open({ windowId: win.id });
+  await openSidePanel().catch((e) => console.warn('[Research Trail] open panel', e));
   window.close();
 };
 
@@ -245,7 +245,7 @@ async function renderAi() {
   el.textContent = 'Ollama not reachable';
   const hint = $('ollama-hint');
   hint.hidden = false;
-  hint.innerHTML = 'Summaries queue until it’s back. If Ollama is running, allow the extension, then restart Ollama:<br><code>launchctl setenv OLLAMA_ORIGINS "chrome-extension://*"</code>';
+  hint.innerHTML = `Summaries queue until it’s back. If Ollama is running, allow the extension, then restart Ollama:<br><code>launchctl setenv OLLAMA_ORIGINS "${location.protocol}//*"</code>`;
 }
 
 renderWorkspace();

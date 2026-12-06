@@ -24,15 +24,31 @@
   ],
   "content_scripts": [
     {
-      "matches": ["http://*/*", "https://*/*"],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
       "all_frames": true,
-      "js": ["amtshelfer/content.js"],
-      "css": ["amtshelfer/content.css"],
+      "js": [
+        "amtshelfer/content.js"
+      ],
+      "css": [
+        "amtshelfer/content.css"
+      ],
       "run_at": "document_idle"
     }
   ],
   "side_panel": {
     "default_path": "panel/panel.html"
+  },
+  "sidebar_action": {
+    "default_panel": "panel/panel.html",
+    "default_title": "Research Trail",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    },
+    "open_at_install": false
   },
   "chrome_url_overrides": {
     "newtab": "newtab/newtab.html"
@@ -58,9 +74,14 @@
       "description": "Star the page you're on (or unstar it)"
     }
   },
-  "host_permissions": ["<all_urls>"],
+  "host_permissions": [
+    "<all_urls>"
+  ],
   "background": {
     "service_worker": "background.js",
+    "scripts": [
+      "background.js"
+    ],
     "type": "module"
   },
   "action": {
@@ -71,6 +92,17 @@
       "32": "icons/icon32.png",
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
+    }
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "research-trail@peterdurlacher.com",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
     }
   }
 }

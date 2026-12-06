@@ -255,9 +255,35 @@ export function formatDuration(seconds) {
   return `${Math.floor(mins / 60)}h ${mins % 60}m`;
 }
 
-export function faviconUrl(pageUrl, size = 32) {
-  const u = new URL(chrome.runtime.getURL('/_favicon/'));
-  u.searchParams.set('pageUrl', pageUrl);
-  u.searchParams.set('size', String(size));
-  return u.toString();
+// Chrome serves any page's favicon from its own cache at /_favicon/. Firefox
+// has no such service, so there we use the icon the tab reported while the
+// page was open (`hint`, kept on the node as favIconUrl), then the site's
+// /favicon.ico.
+export function hasFaviconService() {
+  return chrome.runtime.getURL('/').startsWith('chrome-extension:');
+}
+
+// A tab icon worth keeping: a web or small inline image. Firefox reports
+// chrome:// icons for its own pages, which extension pages can't load.
+export function usableFavicon(url) {
+  if (typeof url !== 'string') return null;
+  if (/^https?:/i.test(url)) return url;
+  if (/^data:image\//i.test(url) && url.length <= 16384) return url;
+  return null;
+}
+
+export function faviconUrl(pageUrl, size = 32, hint = null) {
+  if (hasFaviconService()) {
+    const u = new URL(chrome.runtime.getURL('/_favicon/'));
+    u.searchParams.set('pageUrl', pageUrl);
+    u.searchParams.set('size', String(size));
+    return u.toString();
+  }
+  const known = usableFavicon(hint);
+  if (known) return known;
+  try {
+    const { protocol, origin } = new URL(pageUrl);
+    if (protocol === 'http:' || protocol === 'https:') return `${origin}/favicon.ico`;
+  } catch { /* not a URL */ }
+  return '';
 }

@@ -672,7 +672,7 @@ function renderTopicsView() {
       if (seen.has(h) || seen.size >= 6) continue;
       seen.add(h);
       const img = document.createElement('img');
-      img.src = faviconUrl(n.url, 16);
+      img.src = faviconUrl(n.url, 16, n.favIconUrl);
       img.alt = '';
       favs.appendChild(img);
     }
@@ -994,7 +994,7 @@ function populateEdgeModal(edgeId) {
 function fillEdgePage(btn, node) {
   btn.textContent = '';
   const img = document.createElement('img');
-  img.src = faviconUrl(node.url, 16);
+  img.src = faviconUrl(node.url, 16, node.favIconUrl);
   img.alt = '';
   const title = document.createElement('span');
   title.className = 'title';
@@ -1245,7 +1245,7 @@ function buildElements() {
         label: (n.starred ? '★ ' : '') + (n.hook ? truncate(n.hook, 80) : truncate(n.title || n.host, 28)),
         parent,
         color: domainColor(h),
-        favicon: faviconUrl(n.url, 32),
+        favicon: faviconUrl(n.url, 32, n.favIconUrl),
         size,
         state,
         starred: !!n.starred,
@@ -1948,7 +1948,7 @@ function renderDrawer() {
   if (!node) { closeDrawer(); return; }
   $('drawer').hidden = false;
 
-  $('d-favicon').src = faviconUrl(node.url);
+  $('d-favicon').src = faviconUrl(node.url, 32, node.favIconUrl);
   $('d-title').textContent = node.title || node.url;
   $('d-title').href = node.url;
   $('d-star').textContent = node.starred ? '★' : '☆';
@@ -2442,7 +2442,7 @@ function renderTimeline() {
     time.textContent = new Date(v.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
     const icon = document.createElement('img');
-    icon.src = faviconUrl(v.node.url, 16);
+    icon.src = faviconUrl(v.node.url, 16, v.node.favIconUrl);
     icon.alt = '';
 
     const main = document.createElement('div');
@@ -2738,7 +2738,7 @@ async function openSettings() {
     }
   } else {
     status.textContent =
-      'Not reachable. If Ollama is running, allow extension access: launchctl setenv OLLAMA_ORIGINS "chrome-extension://*" — then restart Ollama.';
+      `Not reachable. If Ollama is running, allow extension access: launchctl setenv OLLAMA_ORIGINS "${location.protocol}//*" — then restart Ollama.`;
   }
 }
 
@@ -2768,7 +2768,7 @@ function renderStarred() {
     const item = document.createElement('button');
     item.className = 'search-item';
     const img = document.createElement('img');
-    img.src = faviconUrl(n.url, 16);
+    img.src = faviconUrl(n.url, 16, n.favIconUrl);
     img.alt = '';
     const main = document.createElement('div');
     main.className = 's-main';

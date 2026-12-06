@@ -5,6 +5,7 @@
 import * as db from '../lib/db.js';
 import { workspaceSort } from '../lib/util.js';
 import { isArchived } from '../lib/workspaces.js';
+import { openSidePanel } from '../lib/sidepanel.js';
 
 const $ = (id) => document.getElementById(id);
 const send = (msg) => chrome.runtime.sendMessage(msg);
@@ -18,9 +19,10 @@ function tick() {
 tick();
 setInterval(tick, 15000);
 
-async function openPanel() {
-  const win = await chrome.windows.getCurrent();
-  await chrome.sidePanel.open({ windowId: win.id });
+// Firefox opens its sidebar only from a click, before any await, so the
+// handlers below start opening it first and let it finish in the background.
+function openPanel() {
+  return openSidePanel().catch((e) => console.warn('[Research Trail] open panel', e));
 }
 
 async function start() {
@@ -29,12 +31,13 @@ async function start() {
     $('ws-name').focus();
     return;
   }
+  const panel = openPanel();
   await send({ type: 'create-workspace', name });
   const started = $('started');
   started.hidden = false;
   started.textContent = `“${name}” is live — everything you browse now lands on its map.`;
   $('ws-name').value = '';
-  await openPanel();
+  await panel;
   render();
 }
 
@@ -71,6 +74,7 @@ async function render() {
       const chip = document.createElement('button');
       chip.textContent = j.name;
       chip.onclick = async () => {
+        const panel = openPanel();
         const result = await send({ type: 'switch-workspace', journeyId: j.id });
         if (result?.error) {
           $('started').hidden = false;
@@ -78,7 +82,7 @@ async function render() {
           render();
           return;
         }
-        await openPanel();
+        await panel;
         render();
       };
       list.appendChild(chip);

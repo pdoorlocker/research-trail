@@ -152,8 +152,12 @@ export async function generate(prompt, { system = '', timeoutMs = 120000, numPre
   } finally { finishActivity(); }
 }
 
+// The origin Ollama must allow: chrome-extension://* in Chrome,
+// moz-extension://* in Firefox.
+export const EXTENSION_ORIGINS = `${globalThis.location?.protocol || 'chrome-extension:'}//*`;
+
 export const CORS_HINT =
-  'Run once in Terminal:  launchctl setenv OLLAMA_ORIGINS "chrome-extension://*"  then quit and restart Ollama.';
+  `Run once in Terminal:  launchctl setenv OLLAMA_ORIGINS "${EXTENSION_ORIGINS}"  then quit and restart Ollama.`;
 
 // Streaming chat, for the conversational surfaces (Ask this workspace). Unlike
 // generate(), the caller sees tokens as they arrive and can cut the answer
