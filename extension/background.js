@@ -17,7 +17,7 @@ import {
   makeConnectorClassifier, embedInput, isEmbeddable, hasFaviconService, usableFavicon,
 } from './lib/util.js';
 import {
-  HANDOFF_HOST, HANDOFF_PATH, isHandoffUrl, parseHandoffUrl,
+  HANDOFF_HOST, isFreshTabUrl, isOutsideOpenedHandoffTab, isTrailLocalhostUrl, parseHandoffUrl,
 } from './lib/handoff.js';
 import * as ollama from './lib/ollama.js';
 import { openSidePanel } from './lib/sidepanel.js';
@@ -727,6 +727,8 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   handledHandoffTabs.delete(tabId);
+  pageOpenedTabs.delete(tabId);
+  forgetTabHistory(tabId);
   const focus = await sget('focus', null);
   if (focus?.tabId === tabId) {
     await flushFocusTime();
@@ -744,15 +746,52 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
 
 // ---------- NoteBoard handoff address ----------
 // NoteBoard opens http://trail.localhost/open?g=<name>&u=<url>... in the
-// browser. We intercept it in webNavigation.onBeforeNavigate (before any fetch
-// can happen), close that tab, immediately purge the URL from browser history
-// so Firefox/Brave Sync never propagates it, create or reopen the named
-// workspace, and open the validated web links inside its tab group.
+// browser. We intercept it in webNavigation.onBeforeNavigate, send the tab to
+// about:blank at once (so it never tries trail.localhost:80), purge the URL
+// from browser history so Firefox/Brave Sync never propagates it, create or
+// reopen the named workspace, open the validated web links inside its tab
+// group, and close the handoff tab.
+//
+// Only a fresh tab opened from outside the browser may do this
+// (isOutsideOpenedHandoffTab): a web page that opens or navigates to the
+// address gets nothing but its history entry removed. Every trail.localhost
+// address, valid or malformed, is removed from history.
 
 const HANDOFF_FILTER = {
-  url: [{ hostEquals: HANDOFF_HOST, pathEquals: HANDOFF_PATH, schemes: ['http'] }],
+  url: [{ hostEquals: HANDOFF_HOST }, { hostSuffix: '.' + HANDOFF_HOST }],
 };
+const HANDOFF_DEDUP_MS = 15000;
 const handledHandoffTabs = new Map();
+// Tabs a web page created (window.open, target=_blank, even with noopener),
+// from webNavigation.onCreatedNavigationTarget: never handoff tabs.
+const pageOpenedTabs = new Map();
+// Tabs that have committed a real page (anything but a blank/new-tab page).
+// Kept in memory and mirrored per tab in storage.session (one key per tab, so
+// concurrent writes never race) to survive service-worker restarts.
+const tabsWithHistory = new Set();
+const tabHistoryKey = (tabId) => `hist:${tabId}`;
+
+function noteTabCommit(details) {
+  if (!details || details.frameId !== 0 || typeof details.tabId !== 'number' || details.tabId < 0) return;
+  if (isFreshTabUrl(details.url) || tabsWithHistory.has(details.tabId)) return;
+  tabsWithHistory.add(details.tabId);
+  chrome.storage.session.set({ [tabHistoryKey(details.tabId)]: true }).catch(() => {});
+}
+
+async function tabHasHistory(tabId) {
+  if (tabsWithHistory.has(tabId)) return true;
+  try {
+    const key = tabHistoryKey(tabId);
+    return !!(await chrome.storage.session.get(key))[key];
+  } catch {
+    return false;
+  }
+}
+
+function forgetTabHistory(tabId) {
+  tabsWithHistory.delete(tabId);
+  chrome.storage.session.remove(tabHistoryKey(tabId)).catch(() => {});
+}
 let handoffQueue = Promise.resolve();
 
 async function deleteHandoffFromHistory(url) {
@@ -818,12 +857,7 @@ async function findOrReopenWorkspace(name) {
   return { journey: await db.get('journeys', match.id), reopened: true };
 }
 
-async function executeHandoff(details, handoff) {
-  let handoffTab = null;
-  if (typeof details.tabId === 'number' && details.tabId >= 0) {
-    try { handoffTab = await chrome.tabs.get(details.tabId); } catch { /* tab gone */ }
-  }
-
+async function executeHandoff(details, handoff, handoffTab) {
   const { journey, created = false, reopened = false } = await findOrReopenWorkspace(handoff.name);
   await chrome.storage.local.set({ lastCaptureAt: Date.now() });
 
@@ -926,27 +960,42 @@ async function executeHandoff(details, handoff) {
 }
 
 async function handleHandoffNavigation(details) {
-  if (!details || details.frameId !== 0) return false;
-  if (typeof details.tabId === 'number' && details.tabId < 0) return false;
+  if (!details || !isTrailLocalhostUrl(details.url)) return false;
+  // Any trail.localhost address, malformed or not, never stays in history.
+  const deletePromise = deleteHandoffFromHistory(details.url);
+
+  if (details.frameId !== 0) return false;
+  if (typeof details.tabId !== 'number' || details.tabId < 0) return false;
   if (details.frameType && details.frameType !== 'outermost_frame') return false;
 
   const handoff = parseHandoffUrl(details.url);
   if (!handoff) return false;
 
   const now = Date.now();
-  for (const [tid, seen] of handledHandoffTabs) {
-    if (now - seen.at > 15000) handledHandoffTabs.delete(tid);
+  for (const map of [handledHandoffTabs, pageOpenedTabs]) {
+    for (const [tid, seen] of map) {
+      if (now - seen.at > HANDOFF_DEDUP_MS) map.delete(tid);
+    }
   }
-  const prev = typeof details.tabId === 'number' ? handledHandoffTabs.get(details.tabId) : null;
+  const prev = handledHandoffTabs.get(details.tabId);
   if (prev && prev.url === details.url) return false;
-  if (typeof details.tabId === 'number') {
-    handledHandoffTabs.set(details.tabId, { url: details.url, at: now });
+  handledHandoffTabs.set(details.tabId, { url: details.url, at: now });
+
+  let handoffTab = null;
+  try { handoffTab = await chrome.tabs.get(details.tabId); } catch { /* tab gone */ }
+  const pageOpened = pageOpenedTabs.has(details.tabId);
+  const hasHistory = await tabHasHistory(details.tabId);
+  if (!isOutsideOpenedHandoffTab(handoffTab, details.url, { pageOpened, hasHistory })) {
+    await deletePromise;
+    return false;
   }
 
-  const deletePromise = deleteHandoffFromHistory(details.url);
+  // Stop the tab from trying to load trail.localhost:80 while we work.
+  await chrome.tabs.update(details.tabId, { url: 'about:blank' }).catch(() => {});
+
   const run = handoffQueue.then(async () => {
     await deletePromise;
-    return executeHandoff(details, handoff);
+    return executeHandoff(details, handoff, handoffTab);
   });
   handoffQueue = run.catch(() => {});
   return run;
@@ -957,7 +1006,7 @@ chrome.webNavigation?.onBeforeNavigate?.addListener((details) => {
 }, HANDOFF_FILTER);
 
 chrome.history?.onVisited?.addListener((item) => {
-  if (item?.url && isHandoffUrl(item.url)) {
+  if (item?.url && isTrailLocalhostUrl(item.url)) {
     deleteHandoffFromHistory(item.url);
   }
 });
@@ -966,6 +1015,8 @@ chrome.history?.onVisited?.addListener((item) => {
 
 // A link opened in a new tab: remember which node it branched from.
 chrome.webNavigation.onCreatedNavigationTarget.addListener(async (details) => {
+  // Recorded before any await: the new tab's onBeforeNavigate may follow at once.
+  if (typeof details?.tabId === 'number') pageOpenedTabs.set(details.tabId, { at: Date.now() });
   try {
     const archiveId = await archiveViewOfTab(await chrome.tabs.get(details.sourceTabId));
     if (archiveId) {
@@ -986,6 +1037,7 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener(async (details) => {
 
 chrome.webNavigation.onCommitted.addListener((details) => {
   if (details.frameId !== 0) return;
+  noteTabCommit(details);
   handleNavigation(details).catch((e) => console.error('onCommitted', e));
 });
 

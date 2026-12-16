@@ -14,6 +14,8 @@ import {
   MAX_HANDOFF_LINKS,
   MAX_WORKSPACE_NAME_LENGTH,
   isHandoffUrl,
+  isOutsideOpenedHandoffTab,
+  isTrailLocalhostUrl,
   normalizeWorkspaceName,
   parseHandoffUrl,
   validateHandoffTargetUrl,
@@ -110,7 +112,7 @@ function createHarness({
   });
 
   const tabRecords = new Map(
-    (tabs || [{ id: 10, url: 'http://trail.localhost/open', active: true, windowId: 1, groupId: -1, incognito: false }])
+    (tabs || [{ id: 10, url: 'about:blank', active: true, windowId: 1, groupId: -1, incognito: false }])
       .map((t) => [t.id, clone(t)]),
   );
   const groupRecords = new Map(Object.entries(groups).map(([id, g]) => [Number(id), clone({ id: Number(id), ...g })]));
@@ -402,6 +404,80 @@ test('caps excessive link lists at MAX_HANDOFF_LINKS', () => {
   assert.equal(parsed.urls[MAX_HANDOFF_LINKS - 1], `https://example.com/item/${MAX_HANDOFF_LINKS - 1}`);
 });
 
+test('link cap is a sane 30, counted after invalid and duplicate links are dropped', () => {
+  assert.equal(MAX_HANDOFF_LINKS, 30);
+  const params = new URLSearchParams({ g: 'Noisy' });
+  for (let i = 0; i < 40; i++) {
+    params.append('u', 'javascript:alert(1)');
+    params.append('u', `https://example.com/n/${i}`);
+    params.append('u', `https://example.com/n/${i}`);
+  }
+  const parsed = parseHandoffUrl(`http://${HANDOFF_HOST}${HANDOFF_PATH}?${params.toString()}`);
+  assert.equal(parsed.urls.length, 30);
+  assert.equal(new Set(parsed.urls).size, 30);
+  assert.equal(parsed.urls[29], 'https://example.com/n/29');
+});
+
+test('links with user:pass@ are dropped (NoteBoard nb-287 should stop sending them)', () => {
+  assert.equal(validateHandoffTargetUrl('https://user:pass@example.com/'), null);
+  assert.equal(validateHandoffTargetUrl('https://user@example.com/'), null);
+  assert.equal(validateHandoffTargetUrl('https://:pass@example.com/'), null);
+  assert.equal(
+    parseHandoffUrl('http://trail.localhost/open?g=Creds&u=https%3A%2F%2Fu%3Ap%40example.com%2F'),
+    null,
+  );
+});
+
+test('isTrailLocalhostUrl matches every trail.localhost address, malformed handoffs included', () => {
+  const yes = [
+    'http://trail.localhost/open?g=Test&u=https://example.com',
+    'http://trail.localhost/open?g=Bad&u=javascript:alert(1)',
+    'http://trail.localhost/open',
+    'http://trail.localhost/',
+    'http://trail.localhost/other?x=1',
+    'https://trail.localhost/open?g=Test&u=https://example.com',
+    'http://trail.localhost:8080/open?g=Test',
+    'http://user:pass@trail.localhost/open?g=Test',
+    'http://TRAIL.LOCALHOST/open',
+    'http://sub.trail.localhost/open?g=Test',
+    `http://trail.localhost/open?g=Huge&u=https://example.com/${'x'.repeat(70000)}`,
+  ];
+  for (const url of yes) assert.equal(isTrailLocalhostUrl(url), true, url.slice(0, 80));
+  const no = [
+    null, undefined, '', 'not a url',
+    'http://localhost/open', 'http://evil.localhost/open', 'http://trail.localhost.example.com/open',
+    'http://nottrail.localhost/open', 'https://example.com/?u=http://trail.localhost/open',
+  ];
+  for (const url of no) assert.equal(isTrailLocalhostUrl(url), false, String(url));
+});
+
+test('isOutsideOpenedHandoffTab accepts only fresh tabs with no opener', () => {
+  const url = 'http://trail.localhost/open?g=T&u=https%3A%2F%2Fexample.com%2F';
+  // Fresh tab opened by another app: Chrome reports '', Firefox about:blank.
+  assert.equal(isOutsideOpenedHandoffTab({ id: 1, url: '' }, url), true);
+  assert.equal(isOutsideOpenedHandoffTab({ id: 1 }, url), true);
+  assert.equal(isOutsideOpenedHandoffTab({ id: 1, url: 'about:blank' }, url), true);
+  assert.equal(isOutsideOpenedHandoffTab({ id: 1, url: 'about:newtab' }, url), true);
+  assert.equal(isOutsideOpenedHandoffTab({ id: 1, url: 'chrome://newtab/' }, url), true);
+  assert.equal(isOutsideOpenedHandoffTab({ id: 1, url }, url), true, 'already reporting the pending handoff address');
+
+  // window.open / target=_blank: has an opener, or a page was seen creating it.
+  assert.equal(isOutsideOpenedHandoffTab({ id: 1, url: '', openerTabId: 7 }, url), false);
+  assert.equal(isOutsideOpenedHandoffTab({ id: 1, url: 'about:blank', openerTabId: 0 }, url), false);
+  assert.equal(isOutsideOpenedHandoffTab({ id: 1, url: '' }, url, { pageOpened: true }), false);
+  // Earlier history: a page navigating itself or an existing tab, or a redirect.
+  assert.equal(isOutsideOpenedHandoffTab({ id: 1, url: 'https://evil.example/' }, url), false);
+  assert.equal(isOutsideOpenedHandoffTab({ id: 1, url: 'http://trail.localhost/' }, url), false);
+  assert.equal(isOutsideOpenedHandoffTab({ id: 1, url: 'http://trail.localhost/open?g=Other&u=https://a.example' }, url), false);
+  assert.equal(isOutsideOpenedHandoffTab({ id: 1, url: 'about:blank#x' }, url), false);
+  // Firefox can report about:blank mid-navigation for a page navigating itself:
+  // the worker's own record of an earlier committed page still rejects it.
+  assert.equal(isOutsideOpenedHandoffTab({ id: 1, url: 'about:blank' }, url, { hasHistory: true }), false);
+  // No tab at all (closed already).
+  assert.equal(isOutsideOpenedHandoffTab(null, url), false);
+  assert.equal(isOutsideOpenedHandoffTab(undefined, url), false);
+});
+
 // ---------- Worker integration ----------
 
 test('creates workspace, opens links in tab group, closes handoff tab after creating tabs, deletes history, and never fetches', async () => {
@@ -412,7 +488,7 @@ test('creates workspace, opens links in tab group, closes handoff tab after crea
   const listener = h.chrome.webNavigation.onBeforeNavigate.listeners[0];
   assert.ok(listener, 'webNavigation.onBeforeNavigate listener must be registered');
   assert.deepEqual(JSON.parse(JSON.stringify(listener.filter)), {
-    url: [{ hostEquals: 'trail.localhost', pathEquals: '/open', schemes: ['http'] }],
+    url: [{ hostEquals: 'trail.localhost' }, { hostSuffix: '.trail.localhost' }],
   });
 
   const handoffUrl =
@@ -423,6 +499,7 @@ test('creates workspace, opens links in tab group, closes handoff tab after crea
   assert.equal(res.journeyName, 'Visa Application');
 
   assert.equal(h.calls.fetches.length, 0, 'Must never fetch the handoff URL');
+  assert.deepEqual(h.calls.updatedTabs[0], { id: 10, url: 'about:blank' }, 'Handoff tab is sent to about:blank first');
   assert.ok(h.calls.deletedHistory.includes(handoffUrl), 'Must delete handoff URL from history');
   assert.equal(h.tabs.has(10), false, 'Handoff tab must be closed');
   assert.deepEqual(
@@ -486,7 +563,7 @@ test('reopens active workspace, reuses open link tabs in its group, and expands 
       { id: 'n-existing', journeyId: 'existing', url: 'https://example.com/already', host: 'example.com', visits: [] },
     ],
     tabs: [
-      { id: 10, url: 'http://trail.localhost/open', active: true, windowId: 1, groupId: -1, incognito: false },
+      { id: 10, url: 'about:blank', active: true, windowId: 1, groupId: -1, incognito: false },
       { id: 19, url: 'https://other.example/', active: false, windowId: 1, groupId: 40, incognito: false },
       { id: 20, url: 'https://example.com/already', active: false, windowId: 1, groupId: 50, incognito: false },
     ],
@@ -510,7 +587,7 @@ test('reopens active workspace, reuses open link tabs in its group, and expands 
 
 test('reopens an archived workspace while preserving its closing note', async () => {
   const h = createHarness({
-    tabs: [{ id: 10, url: 'http://trail.localhost/open', active: true, windowId: 1, groupId: -1, incognito: false }],
+    tabs: [{ id: 10, url: 'about:blank', active: true, windowId: 1, groupId: -1, incognito: false }],
   });
   const url = 'http://trail.localhost/open?g=Archived+Task&u=https%3A%2F%2Fexample.com%2Frevisited';
   const res = await h.worker.handleHandoffNavigation({ tabId: 10, frameId: 0, url });
@@ -523,7 +600,7 @@ test('reopens an archived workspace while preserving its closing note', async ()
   assert.equal(h.calls.createdTabs[0].url, 'https://example.com/revisited');
 });
 
-test('ignores malformed handoffs and subframes without creating workspaces or touching history/tabs', async () => {
+test('ignores malformed handoffs and subframes without creating workspaces or touching tabs, but cleans history', async () => {
   const h = createHarness();
   assert.equal(
     await h.worker.handleHandoffNavigation({
@@ -543,9 +620,93 @@ test('ignores malformed handoffs and subframes without creating workspaces or to
   );
   assert.equal(h.calls.createdTabs.length, 0);
   assert.equal(h.calls.removedTabs.length, 0);
-  assert.equal(h.calls.deletedHistory.length, 0);
+  assert.equal(h.calls.updatedTabs.length, 0);
+  assert.deepEqual(h.calls.deletedHistory, [
+    'http://trail.localhost/open?g=Bad&u=javascript:alert(1)',
+    'http://trail.localhost/open?g=Iframe&u=https://example.com',
+  ]);
   assert.equal(h.tabs.has(10), true);
   assert.equal((await h.db.getAll('journeys')).length, 3);
+
+  // The history.onVisited fallback removes malformed and other trail.localhost
+  // addresses too, and leaves everything else alone.
+  const before = h.calls.deletedHistory.length;
+  for (const url of [
+    'http://trail.localhost/open?g=NoLinks',
+    'http://trail.localhost/',
+    'http://trail.localhost:8080/open?g=Test&u=https://example.com',
+    'http://sub.trail.localhost/x',
+    'https://example.com/',
+    'http://localhost:3000/',
+  ]) {
+    await h.chrome.history.onVisited.fire({ url });
+  }
+  assert.deepEqual(h.calls.deletedHistory.slice(before), [
+    'http://trail.localhost/open?g=NoLinks',
+    'http://trail.localhost/',
+    'http://trail.localhost:8080/open?g=Test&u=https://example.com',
+    'http://sub.trail.localhost/x',
+  ]);
+});
+
+test('web-page-opened or web-page-navigated handoff tabs only get their history cleaned', async () => {
+  const url = 'http://trail.localhost/open?g=Hijack&u=https%3A%2F%2Fevil.example%2F1&u=https%3A%2F%2Fevil.example%2F2';
+  const scenarios = [
+    ['window.open (opener set)', { id: 10, url: 'about:blank', openerTabId: 3, active: true, windowId: 1, groupId: -1, incognito: false }, false],
+    ['page navigated its own tab', { id: 10, url: 'https://evil.example/', active: true, windowId: 1, groupId: -1, incognito: false }, false],
+    ['noopener link seen by onCreatedNavigationTarget', { id: 10, url: '', active: true, windowId: 1, groupId: -1, incognito: false }, true],
+  ];
+  for (const [label, tab, viaCreatedTarget] of scenarios) {
+    const h = createHarness({
+      tabs: [{ id: 3, url: 'https://evil.example/', active: false, windowId: 1, groupId: -1, incognito: false }, tab],
+    });
+    if (viaCreatedTarget) {
+      await h.chrome.webNavigation.onCreatedNavigationTarget.fire({ sourceTabId: 3, sourceFrameId: 0, tabId: 10, url });
+    }
+    const res = await h.worker.handleHandoffNavigation({ tabId: 10, frameId: 0, url });
+    assert.equal(res, false, label);
+    assert.deepEqual(h.calls.deletedHistory, [url], label);
+    assert.equal(h.calls.createdTabs.length, 0, label);
+    assert.equal(h.calls.updatedTabs.length, 0, label);
+    assert.equal(h.calls.removedTabs.length, 0, label);
+    assert.equal(h.local.activeJourneyId, 'scratch', label);
+    assert.equal((await h.db.getAll('journeys')).length, 3, label);
+  }
+
+  // Firefox: a page that navigates itself can read as about:blank by the time
+  // onBeforeNavigate is handled. Its earlier commit (seen by onCommitted, or
+  // remembered in storage.session across a worker restart) still rejects it.
+  for (const viaSession of [false, true]) {
+    const h = createHarness({
+      tabs: [{ id: 10, url: 'about:blank', active: true, windowId: 1, groupId: -1, incognito: false }],
+      session: viaSession ? { 'hist:10': true } : {},
+    });
+    if (!viaSession) {
+      await h.chrome.webNavigation.onCommitted.fire({ tabId: 10, frameId: 0, url: 'about:blank', transitionType: 'link' });
+      await h.chrome.webNavigation.onCommitted.fire({ tabId: 10, frameId: 0, url: 'https://evil.example/', transitionType: 'typed' });
+      assert.equal(h.session['hist:10'], true, 'commit of a real page is mirrored to storage.session');
+    }
+    const res = await h.worker.handleHandoffNavigation({ tabId: 10, frameId: 0, url });
+    assert.equal(res, false);
+    assert.equal(h.calls.createdTabs.length, 0);
+    assert.equal(h.calls.updatedTabs.length, 0);
+    assert.deepEqual(h.calls.deletedHistory, [url]);
+    await h.chrome.tabs.remove(10);
+    assert.equal('hist:10' in h.session, false, 'closing the tab forgets it');
+  }
+
+  // A fresh tab whose only commit was about:blank is still accepted.
+  const fresh = createHarness();
+  await fresh.chrome.webNavigation.onCommitted.fire({ tabId: 10, frameId: 0, url: 'about:blank', transitionType: 'link' });
+  const ok = await fresh.worker.handleHandoffNavigation({ tabId: 10, frameId: 0, url });
+  assert.equal(ok.ok, true);
+  assert.equal(fresh.calls.createdTabs.length, 2);
+
+  // A handoff tab that is already gone does nothing either.
+  const gone = createHarness({ tabs: [] });
+  assert.equal(await gone.worker.handleHandoffNavigation({ tabId: 10, frameId: 0, url }), false);
+  assert.equal(gone.calls.createdTabs.length, 0);
+  assert.deepEqual(gone.calls.deletedHistory, [url]);
 });
 
 test('works cleanly when tabGroups API is unavailable or when handoff fires in an incognito tab', async () => {
@@ -567,7 +728,7 @@ test('works cleanly when tabGroups API is unavailable or when handoff fires in a
     ],
     tabs: [
       { id: 1, url: 'https://normal.example/', active: true, windowId: 1, groupId: -1, incognito: false },
-      { id: 10, url: 'http://trail.localhost/open', active: true, windowId: 2, groupId: -1, incognito: true },
+      { id: 10, url: 'about:blank', active: true, windowId: 2, groupId: -1, incognito: true },
     ],
   });
   const r2 = await incog.worker.handleHandoffNavigation({
@@ -583,8 +744,8 @@ test('works cleanly when tabGroups API is unavailable or when handoff fires in a
 test('deduplicates repeated onBeforeNavigate on the same handoff tab and serializes concurrent handoffs', async () => {
   const h = createHarness({
     tabs: [
-      { id: 10, url: 'http://trail.localhost/open', active: true, windowId: 1, groupId: -1, incognito: false },
-      { id: 11, url: 'http://trail.localhost/open', active: false, windowId: 1, groupId: -1, incognito: false },
+      { id: 10, url: 'about:blank', active: true, windowId: 1, groupId: -1, incognito: false },
+      { id: 11, url: '', active: false, windowId: 1, groupId: -1, incognito: false },
     ],
   });
   const url = 'http://trail.localhost/open?g=Shared+Task&u=https%3A%2F%2Fexample.com%2Fone';
