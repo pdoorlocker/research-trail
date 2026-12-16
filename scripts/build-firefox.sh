@@ -12,7 +12,9 @@
 # itself uses. Create them at https://addons.mozilla.org/developers/addon/api/key/
 #   export WEB_EXT_API_KEY='user:12345:678'
 #   export WEB_EXT_API_SECRET='...'
-# This script never prints, stores or writes them anywhere.
+# If they aren't set, it reads them from the macOS Keychain (service
+# research-trail-amo, accounts "key" and "secret"); see the README to save them
+# there once. This script never prints, stores or writes them anywhere.
 set -euo pipefail
 
 WEB_EXT_VERSION="10.8.0"
@@ -50,9 +52,21 @@ case "$MODE" in
     echo "or load extension/manifest.json from about:debugging for a temporary test."
     ;;
   sign)
+    if command -v security >/dev/null; then
+      if [[ -z "${WEB_EXT_API_KEY:-}" ]]; then
+        WEB_EXT_API_KEY="$(security find-generic-password -s research-trail-amo -a key -w 2>/dev/null || true)"
+      fi
+      if [[ -z "${WEB_EXT_API_SECRET:-}" ]]; then
+        WEB_EXT_API_SECRET="$(security find-generic-password -s research-trail-amo -a secret -w 2>/dev/null || true)"
+      fi
+      export WEB_EXT_API_KEY WEB_EXT_API_SECRET
+    fi
     if [[ -z "${WEB_EXT_API_KEY:-}" || -z "${WEB_EXT_API_SECRET:-}" ]]; then
-      echo "Set WEB_EXT_API_KEY and WEB_EXT_API_SECRET (your addons.mozilla.org API credentials) first:" >&2
-      echo "  https://addons.mozilla.org/developers/addon/api/key/" >&2
+      echo "No AMO API credentials. Get them at https://addons.mozilla.org/developers/addon/api/key/" >&2
+      echo "and save them in your Keychain once (each command asks for the value):" >&2
+      echo "  security add-generic-password -U -s research-trail-amo -a key -w" >&2
+      echo "  security add-generic-password -U -s research-trail-amo -a secret -w" >&2
+      echo "or export WEB_EXT_API_KEY and WEB_EXT_API_SECRET for this shell." >&2
       exit 2
     fi
     lint

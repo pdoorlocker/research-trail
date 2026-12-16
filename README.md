@@ -30,10 +30,12 @@ The same `extension/` folder runs in Firefox (140 or later). Firefox's release b
 
 1. **Build and sign.** You need Node (for `npx`) and addons.mozilla.org API credentials: sign in at [addons.mozilla.org](https://addons.mozilla.org), then open [Manage API Keys](https://addons.mozilla.org/developers/addon/api/key/) and generate a key (a JWT issuer like `user:12345:678` and a secret). Then:
    ```sh
-   export WEB_EXT_API_KEY='user:…'      # the JWT issuer
-   export WEB_EXT_API_SECRET='…'        # the JWT secret
+   # once, on a Mac: save them in the Keychain (each command asks for the value)
+   security add-generic-password -U -s research-trail-amo -a key -w     # the JWT issuer
+   security add-generic-password -U -s research-trail-amo -a secret -w  # the JWT secret
    scripts/build-firefox.sh sign
    ```
+   The script reads them from the Keychain each time. Elsewhere, `export WEB_EXT_API_KEY='user:…'` and `WEB_EXT_API_SECRET='…'` instead; exported values win over the Keychain.
    The script lints `extension/` with Mozilla's `web-ext`, uploads it for signing and saves the signed `.xpi` in `dist/firefox/` (gitignored). Signing usually takes a minute or two. Each upload needs a new `version` in `extension/manifest.json`; Mozilla won't sign the same version twice.
 
    `scripts/build-firefox.sh` on its own lints and builds an *unsigned* `.xpi` (good for checking the package), and `scripts/build-firefox.sh lint` only lints. The lint warnings about `innerHTML` and the bundled Cytoscape are expected; only errors stop the build.
