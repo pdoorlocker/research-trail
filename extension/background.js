@@ -16,6 +16,9 @@ import {
   canonicalUrl, hostOf, baseDomain, isCapturable, uid, cosine, truncate, getSettings,
   makeConnectorClassifier, embedInput, isEmbeddable, hasFaviconService, usableFavicon,
 } from './lib/util.js';
+import {
+  HANDOFF_HOST, HANDOFF_PATH, isHandoffUrl, parseHandoffUrl,
+} from './lib/handoff.js';
 import * as ollama from './lib/ollama.js';
 import { openSidePanel } from './lib/sidepanel.js';
 // Amtshelfer (DE→EN translation + Explain for Austrian gov sites) runs as a
@@ -534,49 +537,89 @@ function groupColorFor(journey) {
   return color === 'grey' ? 'cyan' : color;
 }
 
-async function ensureTabInWorkspaceGroup(tabId, journeyId) {
-  if (isArchived(await db.get('journeys', journeyId))) return;
-  const settings = await getSettings();
-  if (!settings.tabGroupSync || !HAS_TAB_GROUPS) return;
-  let tab;
-  try {
-    tab = await chrome.tabs.get(tabId);
-  } catch {
-    return;
+let groupQueue = Promise.resolve();
+function withGroupLock(fn) {
+  const run = groupQueue.then(fn, fn);
+  groupQueue = run.catch(() => {});
+  return run;
+}
+
+async function ensureTabsInWorkspaceGroup(tabIds, windowId, journeyId, { force = false, expand = false } = {}) {
+  if (!tabIds?.length && !expand) return null;
+  if (!HAS_TAB_GROUPS) return null;
+  if (isArchived(await db.get('journeys', journeyId))) return null;
+  if (!force) {
+    const settings = await getSettings();
+    if (!settings.tabGroupSync) return null;
   }
-  if (tab.pinned || tab.incognito) return;
-  const wsGroups = await sget('wsGroups', {});
-  const key = `${tab.windowId}:${journeyId}`;
-  const ourGroupIds = new Set(Object.values(wsGroups));
-  // Never yank a tab out of a group the user made themselves.
-  if (tab.groupId !== NO_GROUP && !ourGroupIds.has(tab.groupId)) return;
-  let groupId = wsGroups[key];
-  if (groupId != null) {
-    try {
-      const group = await chrome.tabGroups.get(groupId);
-      // Groups made before Scratch turned grey catch up here.
-      const journey = await db.get('journeys', journeyId);
-      const color = groupColorFor(journey);
-      if (group.color !== color && journey && isScratch(journey)) await chrome.tabGroups.update(groupId, { color });
-    } catch {
-      groupId = null;
+  return withGroupLock(async () => {
+    const tabs = [];
+    for (const tabId of tabIds || []) {
+      try {
+        const tab = await chrome.tabs.get(tabId);
+        if (tab && !tab.pinned && !tab.incognito) tabs.push(tab);
+      } catch { /* tab gone */ }
     }
-  }
-  if (groupId != null && tab.groupId === groupId) return;
-  try {
+    const targetWindowId = windowId ?? tabs[0]?.windowId;
+    if (targetWindowId == null) return null;
+    const windowTabs = tabs.filter((t) => t.windowId === targetWindowId);
+    const wsGroups = await sget('wsGroups', {});
+    const key = `${targetWindowId}:${journeyId}`;
+    const ourGroupIds = new Set(Object.values(wsGroups));
+    // Never yank a tab out of a group the user made themselves.
+    const eligible = windowTabs.filter((t) => t.groupId == null || t.groupId === NO_GROUP || ourGroupIds.has(t.groupId));
+    let groupId = wsGroups[key];
     if (groupId != null) {
-      await chrome.tabs.group({ tabIds: tabId, groupId });
-    } else {
+      try {
+        const group = await chrome.tabGroups.get(groupId);
+        // Groups made before Scratch turned grey catch up here.
+        const journey = await db.get('journeys', journeyId);
+        const color = groupColorFor(journey);
+        const patch = {};
+        if (group.color !== color && journey && isScratch(journey)) patch.color = color;
+        if (expand && group.collapsed) patch.collapsed = false;
+        if (Object.keys(patch).length) await chrome.tabGroups.update(groupId, patch);
+      } catch {
+        groupId = null;
+        delete wsGroups[key];
+        await sset('wsGroups', wsGroups);
+      }
+    }
+    const needGroupIds = eligible.filter((t) => t.groupId !== groupId).map((t) => t.id);
+    if (!needGroupIds.length) return groupId ?? null;
+    try {
+      if (groupId != null) {
+        try {
+          await chrome.tabs.group({ tabIds: needGroupIds.length === 1 ? needGroupIds[0] : needGroupIds, groupId });
+          return groupId;
+        } catch {
+          groupId = null;
+          delete wsGroups[key];
+          await sset('wsGroups', wsGroups);
+        }
+      }
       const journey = await db.get('journeys', journeyId);
-      groupId = await chrome.tabs.group({ tabIds: tabId, createProperties: { windowId: tab.windowId } });
+      groupId = await chrome.tabs.group({
+        tabIds: needGroupIds.length === 1 ? needGroupIds[0] : needGroupIds,
+        createProperties: { windowId: targetWindowId },
+      });
       await chrome.tabGroups.update(groupId, {
         title: journey?.name || 'Research Trail',
         color: groupColorFor(journey),
+        ...(expand ? { collapsed: false } : {}),
       });
       wsGroups[key] = groupId;
       await sset('wsGroups', wsGroups);
+      return groupId;
+    } catch {
+      /* window closing or group racing away — next navigation retries */
+      return groupId ?? null;
     }
-  } catch { /* window closing or group racing away — next navigation retries */ }
+  });
+}
+
+async function ensureTabInWorkspaceGroup(tabId, journeyId) {
+  await ensureTabsInWorkspaceGroup([tabId], null, journeyId);
 }
 
 chrome.tabGroups?.onRemoved.addListener(async (group) => {
@@ -683,6 +726,7 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
 });
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
+  handledHandoffTabs.delete(tabId);
   const focus = await sget('focus', null);
   if (focus?.tabId === tabId) {
     await flushFocusTime();
@@ -696,6 +740,226 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   const views = await sget('archiveViews', {});
   if (views[tabId]) { delete views[tabId]; await sset('archiveViews', views); }
   notifyTabsUpdated();
+});
+
+// ---------- NoteBoard handoff address ----------
+// NoteBoard opens http://trail.localhost/open?g=<name>&u=<url>... in the
+// browser. We intercept it in webNavigation.onBeforeNavigate (before any fetch
+// can happen), close that tab, immediately purge the URL from browser history
+// so Firefox/Brave Sync never propagates it, create or reopen the named
+// workspace, and open the validated web links inside its tab group.
+
+const HANDOFF_FILTER = {
+  url: [{ hostEquals: HANDOFF_HOST, pathEquals: HANDOFF_PATH, schemes: ['http'] }],
+};
+const handledHandoffTabs = new Map();
+let handoffQueue = Promise.resolve();
+
+async function deleteHandoffFromHistory(url) {
+  if (!url || !chrome.history?.deleteUrl) return;
+  try {
+    await chrome.history.deleteUrl({ url });
+  } catch { /* ignore history API errors */ }
+}
+
+function sameHandoffTargetUrl(tabUrl, targetUrl) {
+  if (!tabUrl || !targetUrl) return false;
+  if (tabUrl === targetUrl) return true;
+  try {
+    const a = new URL(tabUrl);
+    const b = new URL(targetUrl);
+    return a.hash === b.hash && canonicalUrl(tabUrl) === canonicalUrl(targetUrl);
+  } catch {
+    return false;
+  }
+}
+
+async function findOrReopenWorkspace(name) {
+  const journeys = await db.getAll('journeys');
+  const target = name.trim();
+  const lower = target.toLowerCase();
+  const active = journeys
+    .filter((j) => !isArchived(j))
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const archived = journeys
+    .filter((j) => isArchived(j))
+    .sort((a, b) => (b.archivedAt || b.createdAt || 0) - (a.archivedAt || a.createdAt || 0));
+
+  const match = active.find((j) => j.name.trim() === target)
+    || active.find((j) => j.name.trim().toLowerCase() === lower)
+    || archived.find((j) => j.name.trim() === target)
+    || archived.find((j) => j.name.trim().toLowerCase() === lower)
+    || null;
+
+  if (!match) {
+    if (lower === 'scratch') {
+      const scratchId = await ensureScratch();
+      await switchWorkspace(scratchId);
+      return { journey: await db.get('journeys', scratchId), created: true };
+    }
+    const journey = await createWorkspace(target);
+    await switchWorkspace(journey.id);
+    return { journey, created: true };
+  }
+
+  if (isArchived(match)) {
+    const resumed = await resumeWorkspace(match.id);
+    let journey = resumed.journey || await db.get('journeys', match.id);
+    if (journey && journey.status && journey.status !== 'active') {
+      journey = await db.update('journeys', journey.id, (j) => ({ ...j, status: 'active', endedAt: null }));
+    }
+    return { journey, reopened: true };
+  }
+
+  if (match.status && match.status !== 'active') {
+    await db.update('journeys', match.id, (j) => ({ ...j, status: 'active', endedAt: null }));
+  }
+  await switchWorkspace(match.id);
+  return { journey: await db.get('journeys', match.id), reopened: true };
+}
+
+async function executeHandoff(details, handoff) {
+  let handoffTab = null;
+  if (typeof details.tabId === 'number' && details.tabId >= 0) {
+    try { handoffTab = await chrome.tabs.get(details.tabId); } catch { /* tab gone */ }
+  }
+
+  const { journey, created = false, reopened = false } = await findOrReopenWorkspace(handoff.name);
+  await chrome.storage.local.set({ lastCaptureAt: Date.now() });
+
+  let windowId = null;
+  if (handoffTab && !handoffTab.incognito && handoffTab.windowId != null) {
+    windowId = handoffTab.windowId;
+  } else if (chrome.windows?.getAll) {
+    const wins = await chrome.windows.getAll({ windowTypes: ['normal'] }).catch(() => []);
+    const normalWin = wins.find((w) => !w.incognito && w.focused) || wins.find((w) => !w.incognito);
+    if (normalWin) windowId = normalWin.id;
+  }
+
+  let createdNewWindowTab = null;
+  if (windowId == null && handoffTab?.incognito && chrome.windows?.create) {
+    const win = await chrome.windows.create({ url: handoff.urls[0], incognito: false, focused: true }).catch(() => null);
+    if (win) {
+      windowId = win.id;
+      createdNewWindowTab = win.tabs?.[0] || null;
+    }
+  }
+
+  const wsGroups = await sget('wsGroups', {});
+  const groupKey = windowId != null ? `${windowId}:${journey.id}` : null;
+  let existingGroupId = groupKey ? wsGroups[groupKey] : null;
+  if (existingGroupId != null && chrome.tabGroups?.get) {
+    try {
+      await chrome.tabGroups.get(existingGroupId);
+    } catch {
+      existingGroupId = null;
+    }
+  }
+
+  const tabState = await sget('tabState', {});
+  const windowTabs = windowId != null ? await chrome.tabs.query({ windowId }).catch(() => []) : [];
+  const workspaceTabs = [];
+  for (const t of windowTabs) {
+    if (t.id === details.tabId || t.incognito || t.pinned) continue;
+    const inGroup = existingGroupId != null && t.groupId === existingGroupId;
+    const mappedNodeId = tabState[t.id]?.nodeId;
+    let mappedToJourney = false;
+    if (mappedNodeId) {
+      const node = await db.get('nodes', mappedNodeId);
+      mappedToJourney = node?.journeyId === journey.id;
+    }
+    if (inGroup || mappedToJourney) workspaceTabs.push(t);
+  }
+
+  const tabIdsToGroup = [];
+  let firstCreatedTab = createdNewWindowTab;
+  let firstExistingTab = null;
+  const remainingUrls = createdNewWindowTab ? handoff.urls.slice(1) : handoff.urls;
+  if (createdNewWindowTab?.id != null) tabIdsToGroup.push(createdNewWindowTab.id);
+
+  for (const url of remainingUrls) {
+    const existingTab = workspaceTabs.find((t) => sameHandoffTargetUrl(t.url, url));
+    if (existingTab) {
+      if (!firstExistingTab) firstExistingTab = existingTab;
+      if (existingTab.id != null) tabIdsToGroup.push(existingTab.id);
+      continue;
+    }
+    const createdTab = await chrome.tabs.create({
+      url,
+      active: !firstCreatedTab,
+      ...(windowId != null ? { windowId } : {}),
+    });
+    if (!firstCreatedTab) firstCreatedTab = createdTab;
+    if (windowId == null && createdTab?.windowId != null) windowId = createdTab.windowId;
+    if (createdTab?.id != null) tabIdsToGroup.push(createdTab.id);
+  }
+
+  if (!firstCreatedTab && firstExistingTab) {
+    await chrome.tabs.update(firstExistingTab.id, { active: true }).catch(() => {});
+  }
+
+  const groupId = await ensureTabsInWorkspaceGroup(tabIdsToGroup, windowId, journey.id, {
+    force: true,
+    expand: true,
+  });
+
+  if (windowId != null && chrome.windows?.update) {
+    await chrome.windows.update(windowId, { focused: true }).catch(() => {});
+  }
+
+  if (typeof details.tabId === 'number' && details.tabId >= 0) {
+    await chrome.tabs.remove(details.tabId).catch(() => {});
+    handledHandoffTabs.delete(details.tabId);
+  }
+  await deleteHandoffFromHistory(details.url);
+  notifyTrailUpdated(journey.id);
+  notifyTabsUpdated();
+  return {
+    ok: true,
+    journeyId: journey.id,
+    journeyName: journey.name,
+    created,
+    reopened,
+    groupId,
+    tabIds: tabIdsToGroup,
+  };
+}
+
+async function handleHandoffNavigation(details) {
+  if (!details || details.frameId !== 0) return false;
+  if (typeof details.tabId === 'number' && details.tabId < 0) return false;
+  if (details.frameType && details.frameType !== 'outermost_frame') return false;
+
+  const handoff = parseHandoffUrl(details.url);
+  if (!handoff) return false;
+
+  const now = Date.now();
+  for (const [tid, seen] of handledHandoffTabs) {
+    if (now - seen.at > 15000) handledHandoffTabs.delete(tid);
+  }
+  const prev = typeof details.tabId === 'number' ? handledHandoffTabs.get(details.tabId) : null;
+  if (prev && prev.url === details.url) return false;
+  if (typeof details.tabId === 'number') {
+    handledHandoffTabs.set(details.tabId, { url: details.url, at: now });
+  }
+
+  const deletePromise = deleteHandoffFromHistory(details.url);
+  const run = handoffQueue.then(async () => {
+    await deletePromise;
+    return executeHandoff(details, handoff);
+  });
+  handoffQueue = run.catch(() => {});
+  return run;
+}
+
+chrome.webNavigation?.onBeforeNavigate?.addListener((details) => {
+  handleHandoffNavigation(details).catch((e) => console.error('[Research Trail] handoff', e));
+}, HANDOFF_FILTER);
+
+chrome.history?.onVisited?.addListener((item) => {
+  if (item?.url && isHandoffUrl(item.url)) {
+    deleteHandoffFromHistory(item.url);
+  }
 });
 
 // ---------- Navigation capture ----------

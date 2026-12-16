@@ -90,7 +90,7 @@ function harness({ journeys, active = 'active', paused = false, session = {}, ta
     async openBoard() {}, async resumeBoard() {}, async reopenAfterReload() {}, async forgetTab() {},
     showCaptureToast() {}, evidenceCard() {}, noteCard() {}, async saveBoard() {}, ollama: {}, opener: {}, collectSelection() {}, pickRegion() {},
   });
-  for (const file of ['lib/util.js', 'lib/workspaces.js', 'background.js']) vm.runInContext(stripModule(fs.readFileSync(path.join(root, file), 'utf8')), context, { filename: file });
+  for (const file of ['lib/util.js', 'lib/workspaces.js', 'lib/handoff.js', 'background.js']) vm.runInContext(stripModule(fs.readFileSync(path.join(root, file), 'utf8')), context, { filename: file });
   const worker = vm.runInContext('({ handleMessage, handleNavigation, captureTarget, ensureActiveWorkspace, workspaceOfTab, onPageCaptured, rebuildTabState })', context);
   const message = async (type, extra = {}, sender = {}) => {
     try { return clone(await worker.handleMessage({ type, ...extra }, sender)); }

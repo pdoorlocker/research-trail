@@ -147,6 +147,7 @@ A workspace can hold one or more **evidence boards**: an argument that answers o
 - The Amtshelfer content script is injected into all pages (that's how the hover toolbar can exist), but it detects the page language locally and goes inert on non-German pages; it stores paragraph state in IndexedDB, keyed by a hash of the text.
 - **Network:** by default, the only requests are to your own local Ollama instance; favicons come from Chrome's local favicon cache. The one exception is opt-in: if you set an API key and switch Amtshelfer's Explain backend to Gemini, the selected paragraph (plus your workspace goal and page summaries, if page context is enabled) is sent to Google's API. Leave the backend on Ollama and nothing ever leaves your machine.
 - **Ask** talks only to your local Ollama (there's no cloud path for it), but note what it sends: to answer, the model is given the workspace's page summaries, your notes and your saved highlights. Ask transcripts live in the journey page's `localStorage` and are deleted with the workspace.
+- **History permission:** used solely to immediately remove local NoteBoard handoff addresses (`http://trail.localhost/open?...`) from browser history so Firefox/Brave Sync never propagates them; Research Trail never reads your browsing history.
 - Delete any page, connection, or whole journey from the UI.
 
 ## Architecture
@@ -163,6 +164,7 @@ extension/
     ask.js               "Ask this workspace": ranks pages against the question
                          and packs the trail into one grounded prompt
     util.js              URL canonicalization, domain grouping, settings
+    handoff.js           NoteBoard handoff URL parsing and validation
   popup/                 workspace switcher, pause, quick actions
   panel/                 side panel: live "you are here" mini-map
   newtab/                new tab override: scope-your-tangent prompt

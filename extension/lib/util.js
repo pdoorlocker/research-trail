@@ -141,6 +141,7 @@ export function isCapturable(url, blocklist) {
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
   if (u.hostname === 'localhost' || u.hostname === '127.0.0.1') return false;
+  if (u.hostname === 'trail.localhost' || u.hostname.endsWith('.trail.localhost')) return false;
   if (u.hostname === 'chrome.google.com' || u.hostname === 'chromewebstore.google.com') return false;
   const host = u.hostname.toLowerCase();
   return !(blocklist || []).some((entry) => {
