@@ -216,6 +216,8 @@
     <label><input id="s-ai-paused" type="checkbox"> Manual AI: run AI only when I press Run AI. New pages are still captured, and their summaries, embeddings and topic work wait in the queue. Buttons for one thing (re-summarize, explain a connection, journey summary) still run straight away.</label>
     <label><input id="s-scratch-lite" type="checkbox"> Light processing in Scratch — skip per-page AI summaries for ambient browsing; pages get the full treatment when promoted into a workspace</label>
     <label><input id="s-tab-groups" type="checkbox"> Mirror the workspace as a browser tab group (captured tabs join it; dragging a tab in adds the page to the map)</label>
+    <label><input id="s-follow-focus" type="checkbox"> Follow MyWorkspaces focus — while a focus runs in the MyWorkspaces Mac app, hide the tabs it doesn’t allow and bring them back afterwards. Firefox asks for two permissions when you switch this on.</label>
+    <p id="s-follow-focus-note" class="muted small" hidden>Follow MyWorkspaces focus works only in Firefox: this browser doesn’t let extensions hide tabs.</p>
     <label>Return to Scratch after <input id="s-auto-return" type="number" min="0" max="720" style="width:64px"> minutes of quiet — browsing from a fresh start (typed URL, search, new tab) after this gap lands in Scratch instead of the last workspace. 0 turns it off.</label>
     <label>Never capture these domains (one per line)
       <textarea id="s-blocklist" rows="5" spellcheck="false"></textarea>

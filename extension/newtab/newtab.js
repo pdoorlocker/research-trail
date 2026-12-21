@@ -6,6 +6,7 @@ import * as db from '../lib/db.js';
 import { workspaceSort } from '../lib/util.js';
 import { isArchived } from '../lib/workspaces.js';
 import { openSidePanel } from '../lib/sidepanel.js';
+import { FOCUS_STATE_KEY } from '../lib/focus-setting.js';
 
 const $ = (id) => document.getElementById(id);
 const send = (msg) => chrome.runtime.sendMessage(msg);
@@ -89,6 +90,20 @@ async function render() {
     }
   }
 }
+
+// A running MyWorkspaces focus (Firefox, when the setting is on).
+function renderFocus(focus) {
+  $('focus').hidden = !focus?.active;
+  document.title = (focus?.active && focus.intention) || 'New Tab';
+  if (!focus?.active) return;
+  $('focus-intention').textContent = focus.intention || 'Your MyWorkspaces focus';
+  $('focus-until').textContent = focus.endsAt > Date.now()
+    ? ` until ${new Date(focus.endsAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : '';
+}
+chrome.storage.session.get(FOCUS_STATE_KEY).then((s) => renderFocus(s[FOCUS_STATE_KEY]));
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session' && changes[FOCUS_STATE_KEY]) renderFocus(changes[FOCUS_STATE_KEY].newValue);
+});
 
 $('start-btn').onclick = start;
 $('ws-name').onkeydown = (e) => {

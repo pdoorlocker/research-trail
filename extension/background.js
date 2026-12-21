@@ -25,6 +25,9 @@ import { openSidePanel } from './lib/sidepanel.js';
 // self-contained module: it registers its own port listener and never touches
 // this file's message protocol.
 import './amtshelfer/background.js';
+// Hiding tabs during a MyWorkspaces focus (Firefox, off by default) is
+// self-contained too.
+import './focus-tabs.js';
 
 const MAX_JOB_ATTEMPTS = 4;
 
@@ -1724,6 +1727,8 @@ async function handleMessage(msg, sender) {
       let parked = 0;
       for (const tabId of doomed) {
         try {
+          // Out of sight (say, during a MyWorkspaces focus): not theirs to lose.
+          if ((await chrome.tabs.get(tabId)).hidden) continue;
           await chrome.tabs.remove(tabId);
           parked++;
         } catch { /* already gone */ }

@@ -6,6 +6,7 @@ import {
   baseDomain, formatDuration, faviconUrl, getSettings, saveSettings, truncate,
   makeConnectorClassifier, thinPage, isEmbeddable, isFillerPage,
 } from '../lib/util.js';
+import { FOCUS_PERMISSIONS, canFollowFocus } from '../lib/focus-setting.js';
 import { ASK_SYSTEM_PROMPT, buildIndexBlock, buildDetailBlock } from '../lib/ask.js';
 import { chatStream } from '../lib/ollama.js';
 import { exportAll, importAll, describeBackup, validate } from '../lib/backup.js';
@@ -2624,7 +2625,12 @@ function wireSettings() {
   $('s-threshold').oninput = () => { $('s-threshold-val').textContent = $('s-threshold').value; };
 
   $('s-save').onclick = async () => {
+    // Before any await: Firefox only asks for permissions straight from a click.
+    const followFocus = $('s-follow-focus').checked && canFollowFocus()
+      && await chrome.permissions.request({ permissions: FOCUS_PERMISSIONS }).catch(() => false);
+    const refused = $('s-follow-focus').checked && !followFocus;
     await saveSettings({
+      followFocus,
       ollamaUrl: $('s-url').value.trim().replace(/\/$/, ''),
       chatModel: $('s-chat').value.trim(),
       embedModel: $('s-embed').value.trim(),
@@ -2641,6 +2647,10 @@ function wireSettings() {
     // Settings changes usually mean "the model was wrong" — give failed jobs
     // another shot automatically.
     const res = await send({ type: 'retry-jobs' });
+    if (refused) {
+      toast('Settings saved, but Follow MyWorkspaces focus stays off: it needs both permissions.');
+      return;
+    }
     toast(res.retried ? `Settings saved — retrying ${res.retried} failed AI job${res.retried === 1 ? '' : 's'}.` : 'Settings saved.');
   };
 
@@ -2710,6 +2720,10 @@ async function openSettings() {
   $('s-tab-groups').checked = !!s.tabGroupSync;
   // No tab groups in this browser (older Firefox): nothing to mirror into.
   $('s-tab-groups').closest('label').hidden = !(chrome.tabs?.group && chrome.tabGroups);
+  $('s-follow-focus').closest('label').hidden = !canFollowFocus();
+  $('s-follow-focus-note').hidden = canFollowFocus();
+  $('s-follow-focus').checked = !!s.followFocus && canFollowFocus()
+    && await chrome.permissions.contains({ permissions: FOCUS_PERMISSIONS });
   $('s-auto-return').value = s.autoReturnMinutes ?? 30;
   $('s-blocklist').value = (s.blocklist || []).join('\n');
   $('settings-modal').showModal();

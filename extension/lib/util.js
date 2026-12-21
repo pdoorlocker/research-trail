@@ -116,6 +116,7 @@ export const DEFAULT_SETTINGS = {
   tabGroupSync: true,
   autoReturnMinutes: 30, // fresh entry after this long a gap reverts to Scratch (0 = never)
   scratchLite: true, // Scratch skips per-page summaries; pages get the full treatment when promoted
+  followFocus: false, // Firefox: hide tabs a MyWorkspaces focus doesn't allow (focus-tabs.js)
   blocklist: DEFAULT_BLOCKLIST,
 };
 

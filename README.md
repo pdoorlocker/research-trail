@@ -46,6 +46,14 @@ The same `extension/` folder runs in Firefox (140 or later). Firefox's release b
 
 To try changes without signing, open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on…** and pick `extension/manifest.json`. A temporary add-on, and everything it recorded, is gone when Firefox quits.
 
+**Following a MyWorkspaces focus (optional, Firefox only).** If you use MyWorkspaces, a Mac focus app, a journey page's settings (⚙) → **Follow MyWorkspaces focus** hides the tabs a running focus doesn't allow and brings them back when it ends. It's off by default. Switching it on asks for two permissions: *Exchange messages with programs other than Firefox* and *Hide and show browser tabs*. Chrome has no way to hide tabs, so the setting isn't offered there (Chrome may list `tabHide` as an unknown permission; it's harmless).
+
+- Hidden tabs stay open. They're under Firefox's *List all tabs* button (⌄) → *Hidden tabs*; picking one shows it until you leave it.
+- The tab you're on, pinned tabs, tabs sharing your screen, camera or microphone, and private windows are never hidden. Tabs playing sound are muted while hidden.
+- If you start a focus on a page it doesn't allow, you're moved to your most recent allowed tab, or to a new tab page showing your intention. Firefox closes a window along with its last visible tab, hidden ones included, so a window down to one tab also gets that page, pinned, and a window with nothing else left gets a pinned blank tab. They go away after the focus.
+- Everything hidden comes back when the focus ends or breaks, MyWorkspaces quits, you switch the setting off, or Firefox restarts. If you close a window during a focus, the tabs hidden in it open again afterwards.
+- The first time, Firefox tells you an extension is hiding tabs. Choose **Keep Tabs Hidden**: the other button turns off all of Research Trail.
+
 **Moving your research across.** Chrome and Firefox keep separate data. In Chrome, open a journey page's settings (⚙) → **Back up everything…**, which saves `research-trail-backup-<date>.json`. In Firefox, open the same settings → **Restore from backup…** and pick that file. Restoring *replaces* everything already in Firefox's Research Trail, so do it right after installing.
 
 ## Ollama setup (optional but recommended)
@@ -144,6 +152,7 @@ A workspace can hold one or more **evidence boards**: an argument that answers o
 
 - Capture is always on by design (it's a tab surface), but pausing is one click from the popup or panel and the toolbar badge shows `❚❚` the whole time you're paused.
 - Incognito tabs are never captured.
+- **Follow MyWorkspaces focus** (Firefox, off by default) only listens. MyWorkspaces sends the focus's intention, end time and site rules through a helper on your Mac; Research Trail sends nothing back, so it can't start or end a focus or allow a site, and no tab titles or addresses leave Firefox. While tabs are hidden their addresses are kept in the extension's local storage, so they can be found again after a restart; addresses of hidden tabs that were closed are dropped after 30 days. They're left out of backups.
 - A domain blocklist (editable in settings) excludes mail, messaging, and login pages by default.
 - Page text storage can be turned off entirely in settings (you lose summaries/similarity).
 - The Amtshelfer content script is injected into all pages (that's how the hover toolbar can exist), but it detects the page language locally and goes inert on non-German pages; it stores paragraph state in IndexedDB, keyed by a hash of the text.
@@ -216,6 +225,8 @@ Developer checks (no AI requests):
 ```sh
 node tests/evidence-export.mjs
 node tests/workspace-archive.cjs
+node tests/focus-rules.mjs
+node tests/focus-tabs.mjs
 node --check extension/evidence/app.js
 python3 -m http.server 4186 --bind 127.0.0.1
 ```

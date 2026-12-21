@@ -47,6 +47,14 @@ main {
   letter-spacing: 0.02em;
 }
 
+.focus {
+  border-left: 3px solid var(--accent);
+  padding: 4px 0 4px 18px;
+}
+.focus-label { font-size: 13px; color: var(--muted); }
+.focus-intention { font-size: 24px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.focus p { font-size: 13px; margin-top: 4px; }
+
 .card {
   background: var(--card);
   border: 1px solid var(--border);
