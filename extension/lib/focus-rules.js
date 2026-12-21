@@ -2,11 +2,12 @@
 // no browser APIs, so tests/focus-rules.mjs runs them as they are.
 //
 //   {"v":1,"type":"focus","active":true,"sessionID":"…","intention":"…","endsAt":"…"|null,
-//    "mode":"off|blockList|allowList","domains":[],"allow":[],"allowExact":[]}
+//    "mode":"off|blockList|allowList","domains":[],"block":[],"allow":[],"allowExact":[]}
 //   {"v":1,"type":"focus","active":false}
 //
-// `domains` and `allow` match a domain and its subdomains; `allowExact` is one
-// host only. Anything we don't understand counts as "no focus", which shows
+// `domains`, `block` and `allow` match a domain and its subdomains; `allowExact`
+// is one host only. `block` applies in every mode, `off` included, but gives way
+// to allow and allowExact. Anything we don't understand counts as "no focus", which shows
 // every tab: the safe way to be wrong.
 
 export const INACTIVE = Object.freeze({ active: false });
@@ -60,9 +61,10 @@ export function parseFocusMessage(msg) {
   if (!msg || typeof msg !== 'object' || msg.v !== 1 || msg.type !== 'focus' || msg.active !== true) return INACTIVE;
   if (typeof msg.sessionID !== 'string' || !msg.sessionID || !MODES.includes(msg.mode)) return INACTIVE;
   const domains = readHosts(msg.domains);
+  const block = msg.block === undefined ? [] : readHosts(msg.block);
   const allow = readHosts(msg.allow);
   const allowExact = readHosts(msg.allowExact);
-  if (!domains || !allow || !allowExact) return INACTIVE;
+  if (!domains || !block || !allow || !allowExact) return INACTIVE;
   // Only shown on the new tab page, so a bad value just isn't shown.
   const ends = typeof msg.endsAt === 'string' ? Date.parse(msg.endsAt) : NaN;
   return {
@@ -72,6 +74,7 @@ export function parseFocusMessage(msg) {
     endsAt: Number.isNaN(ends) ? null : ends,
     mode: msg.mode,
     domains,
+    block,
     allow,
     allowExact,
   };
@@ -84,10 +87,12 @@ export function isExplicitEnd(msg) {
 }
 
 export function isUrlAllowed(url, state) {
-  if (!state?.active || state.mode === 'off') return true;
+  if (!state?.active) return true;
   const host = webHost(url);
   if (!host) return true;
   if (state.allowExact.includes(host) || state.allow.some((d) => hostMatches(host, d))) return true;
+  if (state.block.some((d) => hostMatches(host, d))) return false;
+  if (state.mode === 'off') return true;
   const listed = state.domains.some((d) => hostMatches(host, d));
   return state.mode === 'blockList' ? !listed : listed;
 }

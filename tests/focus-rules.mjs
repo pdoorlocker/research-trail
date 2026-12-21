@@ -12,6 +12,9 @@ const msg = (over = {}) => ({
 });
 const rules = (over) => parseFocusMessage(msg(over));
 
+let nextId = 1;
+const tab = (url, over = {}) => ({ id: nextId++, url, active: false, pinned: false, hidden: false, splitViewId: -1, ...over });
+
 test('a valid message is read', () => {
   const s = rules();
   assert.equal(s.active, true);
@@ -25,7 +28,7 @@ test('anything unreadable counts as no focus', () => {
   const bad = [null, undefined, 'x', 7, [], {}, msg({ v: 2 }), msg({ v: '1' }), msg({ type: 'other' }),
     msg({ active: 'true' }), msg({ active: 1 }), msg({ sessionID: undefined }), msg({ mode: 'denyList' }),
     msg({ mode: undefined }), msg({ domains: undefined }), msg({ domains: 'example.com' }), msg({ domains: [3] }),
-    msg({ allow: null }), msg({ allowExact: {} }), msg({ domains: ['exa mple.com'] }), msg({ domains: [''] }),
+    msg({ allow: null }), msg({ block: null }), msg({ block: 'x.test' }), msg({ block: ['bad host'] }), msg({ allowExact: {} }), msg({ domains: ['exa mple.com'] }), msg({ domains: [''] }),
     msg({ domains: ['*.example.com'] }), msg({ domains: ['example.com/path'] })];
   for (const m of bad) assert.deepEqual(parseFocusMessage(m), INACTIVE, JSON.stringify(m));
 });
@@ -79,8 +82,32 @@ test('off, inactive and pages that are not http(s) always stay', () => {
   }
 });
 
+test('block hides in every mode, but gives way to allow and allowExact', () => {
+  for (const mode of ['off', 'blockList', 'allowList']) {
+    const s = rules({ mode, domains: ['listed.test'], block: ['never.example', 'listed.test', 'always.example', 'once.example'] });
+    assert.equal(isUrlAllowed('https://never.example/', s), false, mode);
+    assert.equal(isUrlAllowed('https://a.b.never.example/x', s), false, mode);
+    assert.equal(isUrlAllowed('https://listed.test/', s), false, `${mode}: even when the mode's list has it`);
+    assert.equal(isUrlAllowed('https://always.example/', s), true, mode);
+    assert.equal(isUrlAllowed('https://www.once.example/', s), true, mode);
+    assert.equal(isUrlAllowed('https://once.example/', s), false, mode);
+    assert.equal(isUrlAllowed('about:blank', s), true, mode);
+  }
+  const off = rules({ mode: 'off', block: ['never.example'] });
+  assert.equal(isUrlAllowed('https://notnever.example/', off), true);
+  assert.equal(isUrlAllowed('https://never.example/', INACTIVE), true);
+  const t = [tab('https://never.example/'), tab('https://other.test/')];
+  assert.deepEqual([...tabsToHide(t, off)], [t[0].id]);
+});
+
+test('a missing block means none', () => {
+  assert.deepEqual(rules().block, []);
+  assert.deepEqual(rules({ block: [] }).block, []);
+  assert.equal(isUrlAllowed('https://example.com/', rules()), true);
+});
+
 test('IP addresses match whole, never as a suffix', () => {
-  const s = rules({ domains: ['10.0.0.1', '::1', 'localhost'] });
+  const s = rules({ domains: ['10.0.0.1', '[::1]', 'localhost'] });
   assert.equal(isUrlAllowed('http://10.0.0.1:3000/', s), true);
   assert.equal(isUrlAllowed('http://[::1]:3000/', s), true);
   assert.equal(isUrlAllowed('http://localhost:3000/', s), true);
@@ -92,9 +119,6 @@ test('rules for extension pages are skipped, not an error', () => {
   assert.equal(s.active, true);
   assert.deepEqual(s.domains, ['example.com']);
 });
-
-let nextId = 1;
-const tab = (url, over = {}) => ({ id: nextId++, url, active: false, pinned: false, hidden: false, splitViewId: -1, ...over });
 
 test('active, pinned and sharing tabs are left alone', () => {
   const no = 'https://no.test/';

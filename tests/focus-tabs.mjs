@@ -159,6 +159,13 @@ await test('a dropped connection mid-focus does not move anyone again; a break d
   await b.send(END); await b.send(focus()); assert.equal(b.tabs.find((t) => t.id === 1).active, false);
 });
 
+await test('a blocked site goes in mode off too, also when it is the active one', async () => {
+  const b = await start({ tabs: [{ id: 1, url: YES }, { id: 2, url: NO2 }, { id: 3, url: NO, active: true }] });
+  await b.send(focus({ mode: 'off', domains: [], block: ['no.test'] }));
+  assert.deepEqual(b.hidden(), [3]); assert.equal(b.tabs.find((t) => t.active).id, 2);
+  await b.send(focus({ mode: 'off', domains: [], block: [] })); assert.deepEqual(b.hidden(), []);
+});
+
 await test('mutes what it hides, unmutes only its own', async () => {
   const b = await start({ tabs: [{ id: 1, url: YES, active: true }, { id: 2, url: YES }, { id: 3, url: NO, audible: true }, { id: 4, url: NO, audible: true, mutedInfo: { muted: true, reason: 'user' } }, { id: 5, url: NO }] });
   await b.send(focus());

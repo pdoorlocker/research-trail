@@ -155,7 +155,7 @@ export function createFocusFollower(api) {
     let { tabs, windowIds } = await look();
     await syncJournal(tabs);
 
-    if (starting && state.mode !== 'off') {
+    if (starting) {
       for (const windowId of windowIds) {
         const inWindow = tabs.filter((t) => t.windowId === windowId);
         const active = inWindow.find((t) => t.active);
