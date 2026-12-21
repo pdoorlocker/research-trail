@@ -48,8 +48,9 @@ function firefox({ tabs = [], local = {}, session = {}, granted = true, follow =
     alarms: { create() {}, clear: async () => {}, onAlarm: ev.alarm },
     windows: { getAll: async () => clone(b.windows), getLastFocused: async () => clone(b.windows[0]), onCreated: ev.win },
     tabs: {
+      calls: 0,
       onCreated: ev.created, onUpdated: ev.updated, onActivated: ev.activated, onAttached: ev.attached, onRemoved: ev.removed,
-      query: async (q) => clone(b.tabs.filter((t) => Object.entries(q).every(([k, v]) => t[k] === v))),
+      query: async (q) => { api.tabs.calls++; return clone(b.tabs.filter((t) => Object.entries(q).every(([k, v]) => t[k] === v))); },
       get: async (id) => clone(get(id)),
       hide: async (x) => ids(x).filter((t) => !t.hidden && !t.active && !t.pinned && !t.sharingState).map((t) => { t.hiddenBy = ID; set(t, { hidden: true }); return t.id; }),
       show: async (x) => { for (const t of ids(x)) if (t.hidden) set(t, { hidden: false }); },
@@ -80,6 +81,7 @@ function firefox({ tabs = [], local = {}, session = {}, granted = true, follow =
 }
 
 const focus = (over = {}) => ({ v: 1, type: 'focus', active: true, sessionID: 's1', intention: 'Write', endsAt: null, mode: 'allowList', domains: ['example.com'], allow: [], allowExact: [], ...over });
+const isOurs = (url, base) => url.startsWith(`${base}#focus-`) && url.length > base.length + 30;
 const END = { v: 1, type: 'focus', active: false };
 const start = async (opts) => { const b = firefox({ started: 'install', ...opts }); await b.settle(); return b; };
 const test = async (name, fn) => { await fn(); console.log(`ok: ${name}`); };
@@ -118,8 +120,8 @@ await test('start on a page that is not allowed: latest allowed tab, else the fo
   await b.send(focus());
   assert.equal(b.tabs.find((t) => t.windowId === 1 && t.active).id, 2);
   const page = b.tabs.find((t) => t.windowId === 2 && t.active);
-  assert.equal(page.url, PAGE); assert.equal(page.pinned, true);
-  const blank = b.tabs.find((t) => t.windowId === 2 && t.url === 'about:blank');
+  assert.ok(isOurs(page.url, PAGE)); assert.equal(page.pinned, true);
+  const blank = b.tabs.find((t) => t.windowId === 2 && isOurs(t.url, 'about:blank'));
   assert.equal(blank.pinned, true, 'a tab that outlives the extension');
   assert.deepEqual(b.hidden(), [3, 4]);
   assert.equal(b.session.focusState.intention, 'Write');
@@ -179,12 +181,13 @@ await test('a window never depends on one closable tab while tabs are hidden', a
   const b = await start({ tabs: [{ id: 1, url: YES, active: true }, { id: 2, url: YES }, { id: 3, url: NO }] });
   await b.send(focus()); assert.equal(b.created.length, 0);
   await b.api.tabs.remove(2); await b.settle();
-  assert.equal(b.created.length, 1); assert.equal(b.created[0].pinned, true); assert.equal(b.created[0].url, PAGE);
+  assert.equal(b.created.length, 1); assert.equal(b.created[0].pinned, true); assert.ok(isOurs(b.created[0].url, PAGE));
   await b.settle(); assert.equal(b.created.length, 1);
   await b.send(END);
   assert.deepEqual(b.tabs.map((t) => t.id), [1, 3], 'the page we opened is tidied away');
 });
 
+const firefoxTab = { windowId: 1, active: false, hidden: false, mutedInfo: { muted: false }, splitViewId: -1 };
 const restarted = (b, extra = {}) => ({ local: b.local, tabs: b.tabs.map(({ id, ...t }) => ({ ...t, id: id + 50 })), ...extra });
 
 await test('browser restart: our tabs show, theirs stay hidden', async () => {
@@ -209,8 +212,6 @@ await test('a window closed mid-focus: its hidden tabs reopen after; restoring i
   assert.deepEqual(b.created.map((t) => [t.url, t.windowId, t.discarded]), [[NO, 1, true]]);
   b.windows.push({ id: 2 });
   const id = b.restoreTab(closed.find((t) => t.id === 4)); await b.settle();
-  b.restoreTab({ windowId: 2, url: PAGE, pinned: true }); await b.settle();
-  assert.equal(b.tabs.some((t) => t.url === PAGE), false, 'and its focus page goes');
   assert.equal(b.tabs.find((t) => t.id === id).hidden, false);
   assert.equal(b.created.length, 1);
 });
@@ -223,6 +224,65 @@ await test('closed windows are reopened after an update or switching back on, no
   const local = { ...b.local, focusTabs: { hidden: { 77: { url: NO2, muted: false } }, gone: [], pages: [] } };
   const c = firefox({ tabs: [{ id: 1, url: YES, active: true }], local }); await wait(550); await c.settle();
   assert.deepEqual(c.created.map((t) => t.url), [NO2]);
+});
+
+const mine = [{ id: 1, url: YES, active: true }, { id: 2, url: YES }, { id: 21, url: PAGE, pinned: true }, { id: 22, url: 'about:blank', pinned: true }, { id: 23, url: PAGE }];
+const pinned = (b) => b.tabs.filter((t) => t.pinned).map((t) => t.id);
+
+await test('setting off, nothing in the journal: a pinned New Tab and about:blank are left alone', async () => {
+  for (const how of ['browser', 'update', 'install', null]) {
+    const b = firefox({ tabs: mine, follow: false, started: how }); await wait(550); await b.settle();
+    b.navigate(2, NO); await b.api.tabs.create({ windowId: 1 }); await b.settle();
+    assert.deepEqual(b.removed, []); assert.deepEqual(pinned(b), [21, 22]);
+    assert.equal(b.api.tabs.calls, 0, 'not even looked at'); assert.equal(b.local.focusTabs, undefined);
+  }
+});
+
+await test('setting on, nothing in the journal: they are left alone, also through a focus', async () => {
+  for (const how of ['browser', 'update']) {
+    const b = await start({ tabs: mine, started: how });
+    assert.deepEqual(b.removed, []); assert.deepEqual(pinned(b), [21, 22]);
+    await b.send(focus()); await b.send(END);
+    assert.deepEqual(b.removed, []); assert.deepEqual(pinned(b), [21, 22]);
+  }
+});
+
+await test('restart with our pages in the journal: exactly those go, not the user\'s', async () => {
+  const b = await start({ tabs: [{ id: 1, url: NO, active: true }, { id: 3, url: NO }] });
+  await b.send(focus());
+  assert.equal(b.local.focusTabs.pages.length, 2);
+  b.activate(1); await b.settle(); // neither of our pages is in use
+  const open = b.tabs.length;
+  for (const how of ['browser', 'update']) {
+    const c = await start(restarted({ local: b.local, tabs: [...b.tabs, ...mine.slice(2).map((t) => ({ ...firefoxTab, ...t }))] }, { started: how }));
+    assert.equal(c.removed.length, 2, how); assert.equal(c.tabs.length, open + 3 - 2);
+    assert.deepEqual(pinned(c), [71, 72]); assert.deepEqual(c.hidden(), []);
+    assert.deepEqual(c.local.focusTabs.pages, []);
+  }
+});
+
+await test('pages listed in the journal but no longer open: nothing is closed in their place', async () => {
+  const local = { focusTabs: { hidden: {}, gone: [], pages: [{ id: 21, url: `${PAGE}#focus-x`, at: Date.now() }, { id: 22, url: 'about:blank#focus-y', at: Date.now() }] } };
+  const b = await start({ tabs: mine, local, started: 'browser' });
+  assert.deepEqual(b.removed, []); assert.deepEqual(pinned(b), [21, 22]);
+});
+
+await test('setting off with hidden tabs still in the journal: they come back, nothing closes', async () => {
+  const local = { focusTabs: { hidden: { 3: { url: NO, muted: false } }, gone: [], pages: [] } };
+  const b = await start({ tabs: [...mine, { id: 53, url: NO, hidden: true }, { id: 54, url: NO2, hidden: true }], local, follow: false, started: 'browser' });
+  assert.deepEqual(b.hidden(), [54]); assert.deepEqual(b.removed, []); assert.deepEqual(pinned(b), [21, 22]);
+  assert.equal(b.ports.length, 0);
+});
+
+await test('a reopened window: our page goes again, a pinned New Tab in it stays', async () => {
+  const b = await start({ windows: [{ id: 1 }, { id: 2 }], tabs: [{ id: 1, url: YES, active: true }, { id: 4, url: NO, windowId: 2, active: true }] });
+  await b.send(focus());
+  const closed = b.closeWindow(2); await b.settle(); await b.send(END);
+  b.windows.push({ id: 2 });
+  for (const t of [...closed, { windowId: 2, url: PAGE, pinned: true }]) b.restoreTab({ ...t, active: false });
+  b.restoreTab({ windowId: 2, url: YES }); await b.settle();
+  assert.deepEqual(b.tabs.filter((t) => t.windowId === 2).map((t) => t.url).sort(), [YES, NO, PAGE].sort());
+  assert.deepEqual(b.hidden(), []);
 });
 
 await test('a tab someone else hides later is not mistaken for ours', async () => {

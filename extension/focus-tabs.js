@@ -14,7 +14,10 @@
 //            such a tab back still hidden, under a new id, so it's recognised
 //            by address and shown. `reopen` marks tabs whose window was closed
 //            during a focus: they were out of sight, so they're opened again.
-//   pages    ids of the tabs we opened to keep windows open (guardWindows)
+//   pages    [{ id, url, at }]  tabs we opened ourselves to keep windows open
+//            (guardWindows). Each has a one-off address, so it's never confused
+//            with a new tab page someone opened or pinned. `id` is null while
+//            the tab isn't known to be open.
 // Tabs hidden by anyone else are never in the journal and never touched.
 
 import { getSettings, saveSettings } from './lib/util.js';
@@ -31,12 +34,12 @@ const START_MS = 500;
 const SETTLE_MS = 60; // coalesces bursts of tab events
 const FRESH_MS = 10000; // a restored tab turns hidden within this long of being created
 const GONE_MAX = 1000;
+const PAGES_MAX = 100;
 const GONE_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
 
 export function createFocusFollower(api) {
   const pageUrl = api.runtime.getURL('newtab/newtab.html');
   const BLANK = 'about:blank';
-  const isPage = (tab) => tab.url === pageUrl || tab.url === BLANK;
   const warn = (what) => (e) => console.warn(`[Research Trail] focus: ${what}`, e);
 
   let state = INACTIVE;
@@ -56,6 +59,8 @@ export function createFocusFollower(api) {
 
   const saveJournal = () => api.storage.local.set({ [FOCUS_JOURNAL_KEY]: journal });
   const ours = (id) => Object.hasOwn(journal.hidden, id);
+  const pageOf = (tab) => journal.pages.find((p) => p.id === tab.id && p.url === tab.url);
+  const journalEmpty = () => !Object.keys(journal.hidden).length && !journal.gone.length && !journal.pages.length;
 
   function toGone(id, reopen) {
     const entry = journal.hidden[id];
@@ -71,21 +76,30 @@ export function createFocusFollower(api) {
     if (stored) journal = { hidden: stored.hidden || {}, gone: stored.gone || [], pages: stored.pages || [] };
     const { focusBooted } = await api.storage.session.get('focusBooted');
     if (!focusBooted) {
-      // Tab ids from before a restart mean nothing now. If the browser itself
-      // restarted, whether closed windows come back is session restore's job.
-      const tabs = await api.tabs.query({});
-      const open = new Set(tabs.map((t) => t.id));
-      // A tab that vanished while the extension was off went with its window.
-      for (const id of Object.keys(journal.hidden)) toGone(id, !browserStarted && !open.has(Number(id)));
-      if (browserStarted) for (const g of journal.gone) g.reopen = false;
-      for (const t of tabs) if (t.hidden) fresh.set(t.id, Date.now());
-      // Our own pages come back pinned, as we left them.
-      journal.pages = tabs.filter((t) => t.pinned && isPage(t)).map((t) => t.id);
-      await saveJournal();
+      // Nothing of ours to look for: leave the tabs alone.
+      if (!journalEmpty()) await recover();
       await api.storage.session.set({ focusBooted: true });
     }
     await api.storage.session.set({ [FOCUS_STATE_KEY]: INACTIVE });
     await reconcile();
+  }
+
+  async function recover() {
+    // Tab ids from before a restart mean nothing now. If the browser itself
+    // restarted, whether closed windows come back is session restore's job.
+    // One of these tells a browser start from an update. Neither fires when
+    // the extension is switched back on, so don't wait long.
+    await Promise.race([sawStart, new Promise((resolve) => setTimeout(resolve, START_MS))]);
+    const tabs = await api.tabs.query({});
+    const open = new Set(tabs.map((t) => t.id));
+    // A tab that vanished while the extension was off went with its window.
+    for (const id of Object.keys(journal.hidden)) toGone(id, !browserStarted && !open.has(Number(id)));
+    if (browserStarted) for (const g of journal.gone) g.reopen = false;
+    for (const p of journal.pages) p.id = null;
+    for (const t of tabs) {
+      if (t.hidden || journal.pages.some((p) => p.url === t.url)) fresh.set(t.id, Date.now());
+    }
+    await saveJournal();
   }
 
   // ---------- Connection ----------
@@ -152,6 +166,10 @@ export function createFocusFollower(api) {
 
   // Bring the tab strip in line with `state`. Safe to run at any time.
   async function reconcile({ starting = false } = {}) {
+    if (!state.active && journalEmpty()) {
+      fresh.clear();
+      return;
+    }
     let { tabs, windowIds } = await look();
     await syncJournal(tabs);
 
@@ -223,8 +241,9 @@ export function createFocusFollower(api) {
         }
       }
       // A reopened window brings the tabs we added along.
-      if (tab?.pinned && isPage(tab) && !journal.pages.includes(id)) {
-        journal.pages.push(id);
+      const page = tab && journal.pages.find((p) => p.id === null && p.url === tab.url);
+      if (page) {
+        page.id = id;
         changed = true;
       }
       if (!tab || Date.now() - at > FRESH_MS) fresh.delete(id);
@@ -304,10 +323,14 @@ export function createFocusFollower(api) {
   //    when their extension is updated or switched off, ours included. If
   //    there's none, it gets a pinned blank tab.
 
-  async function openPage(windowId, url, active) {
-    const tab = await api.tabs.create({ windowId, url, pinned: true, active }).catch(warn('open focus page'));
-    if (!tab) return;
-    journal.pages.push(tab.id);
+  async function openPage(windowId, base, active) {
+    const page = { id: null, url: `${base}#focus-${crypto.randomUUID()}`, at: Date.now() };
+    journal.pages = journal.pages.filter((p) => p.id !== null || Date.now() - p.at < GONE_MAX_AGE).slice(-PAGES_MAX);
+    journal.pages.push(page);
+    await saveJournal();
+    const tab = await api.tabs.create({ windowId, url: page.url, pinned: true, active }).catch(warn('open focus page'));
+    if (tab) page.id = tab.id;
+    else journal.pages.splice(journal.pages.indexOf(page), 1);
     await saveJournal();
   }
 
@@ -320,7 +343,7 @@ export function createFocusFollower(api) {
         continue;
       }
       if (visible.length > 1 || visible.some((t) => t.pinned)) continue;
-      if (visible[0] && journal.pages.includes(visible[0].id) && isPage(visible[0])) {
+      if (visible[0] && pageOf(visible[0])) {
         await api.tabs.update(visible[0].id, { pinned: true }).catch(warn('pin focus page'));
       } else {
         await openPage(windowId, pageUrl, false);
@@ -331,15 +354,17 @@ export function createFocusFollower(api) {
   // Tidy up our own pages. One that's in use (selected, or taken somewhere
   // else) is only unpinned.
   async function closePages() {
-    if (!journal.pages.length) return;
-    for (const id of journal.pages) {
+    const open = journal.pages.filter((p) => p.id !== null);
+    if (!open.length) return;
+    // Closed ones stay listed: Reopen Closed Window can bring them back.
+    journal.pages = journal.pages.filter((p) => p.id === null);
+    for (const { id, url } of open) {
       const tab = await api.tabs.get(id).catch(() => null);
       if (!tab) continue;
       const visible = await api.tabs.query({ windowId: tab.windowId, hidden: false });
-      if (!tab.active && isPage(tab) && visible.length > 1) await api.tabs.remove(id).catch(() => {});
+      if (!tab.active && tab.url === url && visible.length > 1) await api.tabs.remove(id).catch(() => {});
       else if (tab.pinned) await api.tabs.update(id, { pinned: false }).catch(() => {});
     }
-    journal.pages = [];
     await saveJournal();
   }
 
@@ -363,10 +388,7 @@ export function createFocusFollower(api) {
   function settle() {
     settleTimer ??= setTimeout(() => {
       settleTimer = null;
-      enqueue('update tabs', () => {
-        const idle = !state.active && !fresh.size && !Object.keys(journal.hidden).length && !journal.gone.length && !journal.pages.length;
-        return idle ? null : reconcile();
-      });
+      enqueue('update tabs', () => reconcile());
     }, SETTLE_MS);
   }
 
@@ -385,8 +407,10 @@ export function createFocusFollower(api) {
   api.tabs.onRemoved.addListener((tabId, { isWindowClosing }) => {
     enqueue('tab closed', async () => {
       fresh.delete(tabId);
-      if (!ours(tabId)) return;
-      toGone(tabId, isWindowClosing);
+      const page = journal.pages.find((p) => p.id === tabId);
+      if (page) Object.assign(page, { id: null, at: Date.now() });
+      if (ours(tabId)) toGone(tabId, isWindowClosing);
+      else if (!page) return;
       await saveJournal();
     });
     settle();
@@ -405,12 +429,7 @@ export function createFocusFollower(api) {
     await refreshConnection();
   }));
 
-  enqueue('start', async () => {
-    // One of these tells a browser start from an update. Neither fires when the
-    // extension is switched back on or its event page wakes, so don't wait long.
-    await Promise.race([sawStart, new Promise((resolve) => setTimeout(resolve, START_MS))]);
-    await boot();
-  });
+  enqueue('start', () => boot());
   enqueue('connect', refreshConnection);
 
   return { idle: async () => { let q; do { q = queue; await q; } while (q !== queue); } };
