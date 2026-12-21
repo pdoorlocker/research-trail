@@ -110,6 +110,27 @@ await test('disconnect, unreadable message and setting off each show everything'
   assert.deepEqual(b.hidden(), [5]); assert.equal(b.port().open, false);
 });
 
+await test('another type of message is ignored: focus, hidden tabs and position stay', async () => {
+  const b = await start({ tabs: basic() });
+  await b.send(focus({ extra: { new: 1 } }));
+  b.navigate(1, NO); await b.settle();
+  const before = clone([b.tabs, b.local.focusTabs, b.session]);
+  for (const m of [{ v: 1, type: 'sites', domains: ['x.test'] }, { v: 2, type: 'later', active: false }]) await b.send(m);
+  assert.deepEqual([b.tabs, b.local.focusTabs, b.session], before);
+  assert.equal(b.ports.length, 1);
+  b.activate(2); await b.settle(); assert.deepEqual(b.hidden(), [1, 3, 5], 'the focus is still followed');
+  await b.send({ v: 1, type: 'focus', active: false, reason: 'break' }); assert.deepEqual(b.hidden(), [5]);
+  await b.send({ v: 1, type: 'sites' }); assert.deepEqual(b.hidden(), [5], 'nor does it start one');
+});
+
+await test('unreadable messages and an unknown focus version still show every tab', async () => {
+  const b = await start({ tabs: basic() });
+  for (const m of [focus({ v: 2 }), focus({ mode: 'new' }), { v: 1 }, { type: 'sites' }, { v: 1, type: 7 }, {}, null, 'text']) {
+    await b.send(focus()); assert.deepEqual(b.hidden(), [3, 5]);
+    await b.send(m); assert.deepEqual(b.hidden(), [5], JSON.stringify(m));
+  }
+});
+
 await test('off, or not permitted: never connects', async () => {
   assert.equal((await start({ tabs: basic(), follow: false })).ports.length, 0);
   assert.equal((await start({ tabs: basic(), granted: false })).ports.length, 0);

@@ -22,7 +22,7 @@
 
 import { getSettings, saveSettings } from './lib/util.js';
 import {
-  INACTIVE, parseFocusMessage, isExplicitEnd, isUrlAllowed, isSharing, tabsToHide, fallbackTab, webHost,
+  INACTIVE, parseFocusMessage, isExplicitEnd, isOtherMessage, isUrlAllowed, isSharing, tabsToHide, fallbackTab, webHost,
 } from './lib/focus-rules.js';
 import { FOCUS_JOURNAL_KEY, FOCUS_PERMISSIONS, FOCUS_STATE_KEY, canFollowFocus } from './lib/focus-setting.js';
 
@@ -129,6 +129,7 @@ export function createFocusFollower(api) {
     p.onMessage.addListener((msg) => {
       if (p !== port) return;
       if (!live) { live = Date.now(); api.alarms.clear(ALARM); }
+      if (isOtherMessage(msg)) return;
       enqueue('message', () => (p === port ? apply(parseFocusMessage(msg), { ended: isExplicitEnd(msg) }) : null));
     });
     p.onDisconnect.addListener(() => {

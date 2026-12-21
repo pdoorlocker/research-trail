@@ -2,7 +2,7 @@
 // hide or switch to. Run: node tests/focus-rules.mjs
 import assert from 'node:assert/strict';
 import {
-  INACTIVE, fallbackTab, isExplicitEnd, isUrlAllowed, normalizeHost, parseFocusMessage, tabsToHide,
+  INACTIVE, fallbackTab, isExplicitEnd, isOtherMessage, isUrlAllowed, normalizeHost, parseFocusMessage, tabsToHide,
 } from '../extension/lib/focus-rules.js';
 
 const test = (name, fn) => { fn(); console.log(`ok: ${name}`); };
@@ -38,6 +38,17 @@ test('only a plain inactive message is an explicit end', () => {
   assert.equal(isExplicitEnd({ v: 2, type: 'focus', active: false }), false);
   assert.equal(isExplicitEnd(msg({ mode: 'nope' })), false);
   assert.equal(isExplicitEnd(null), false);
+});
+
+test('another type of message is recognised; focus and broken ones are not', () => {
+  for (const m of [{ v: 1, type: 'sites' }, { v: 2, type: 'sites', active: false, domains: 7 }]) assert.equal(isOtherMessage(m), true, JSON.stringify(m));
+  for (const m of [msg(), msg({ v: 2 }), { v: 1, type: 'focus' }, { type: 'sites' }, { v: 'x', type: 'sites' }, { v: 1 },
+    { v: 1, type: '' }, { v: 1, type: 5 }, { v: 1, type: null }, {}, [], null, undefined, 'sites', 3]) assert.equal(isOtherMessage(m), false, JSON.stringify(m));
+});
+
+test('unknown extra fields on a focus message change nothing', () => {
+  assert.deepEqual(rules({ remember: ['a.test'], task: { id: 1 }, version: 9 }), rules());
+  assert.equal(isExplicitEnd({ v: 1, type: 'focus', active: false, reason: 'break' }), true);
 });
 
 test('hosts are normalized', () => {

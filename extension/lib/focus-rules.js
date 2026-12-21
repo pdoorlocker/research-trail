@@ -7,8 +7,9 @@
 //
 // `domains`, `block` and `allow` match a domain and its subdomains; `allowExact`
 // is one host only. `block` applies in every mode, `off` included, but gives way
-// to allow and allowExact. Anything we don't understand counts as "no focus", which shows
-// every tab: the safe way to be wrong.
+// to allow and allowExact. A message we can't read counts as "no focus", which
+// shows every tab: the safe way to be wrong. Readable messages of another type
+// are ignored (isOtherMessage).
 
 export const INACTIVE = Object.freeze({ active: false });
 
@@ -57,6 +58,14 @@ function readHosts(list) {
   return hosts;
 }
 
+// A readable message about something else, from a newer MyWorkspaces. It says
+// nothing about the focus, so it changes nothing.
+export function isOtherMessage(msg) {
+  return !!msg && typeof msg === 'object' && Number.isInteger(msg.v)
+    && typeof msg.type === 'string' && msg.type !== '' && msg.type !== 'focus';
+}
+
+// Fields we don't know are ignored.
 export function parseFocusMessage(msg) {
   if (!msg || typeof msg !== 'object' || msg.v !== 1 || msg.type !== 'focus' || msg.active !== true) return INACTIVE;
   if (typeof msg.sessionID !== 'string' || !msg.sessionID || !MODES.includes(msg.mode)) return INACTIVE;
