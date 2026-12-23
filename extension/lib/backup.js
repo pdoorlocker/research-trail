@@ -8,14 +8,18 @@
 // from empty. A backup file is how data moves across.
 
 import * as db from './db.js';
-import { FOCUS_JOURNAL_KEY } from './focus-setting.js';
+import { FOCUS_JOURNAL_KEY, TASK_PAGES_KEY } from './focus-setting.js';
 
 export const BACKUP_FORMAT = 'research-trail-backup';
+
+// About this browser and this Mac, not about the research: never saved to a
+// backup, and left as they are by a restore.
+const NOT_BACKED_UP = [FOCUS_JOURNAL_KEY, TASK_PAGES_KEY];
 
 export async function exportAll() {
   const idb = await db.dumpAll();
   const storage = await chrome.storage.local.get(null);
-  delete storage[FOCUS_JOURNAL_KEY];
+  for (const key of NOT_BACKED_UP) delete storage[key];
   const local = {};
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
@@ -55,11 +59,11 @@ export function validate(backup) {
 export async function importAll(backup) {
   validate(backup);
   const skipped = await db.restoreAll(backup.indexedDB);
-  // Which tabs are hidden right now is about this browser, not the backup.
-  const journal = await chrome.storage.local.get(FOCUS_JOURNAL_KEY);
+  const kept = await chrome.storage.local.get(NOT_BACKED_UP);
   await chrome.storage.local.clear();
-  const { [FOCUS_JOURNAL_KEY]: _theirs, ...storage } = backup.storage;
-  await chrome.storage.local.set({ ...storage, ...journal });
+  const storage = { ...backup.storage };
+  for (const key of NOT_BACKED_UP) delete storage[key];
+  await chrome.storage.local.set({ ...storage, ...kept });
   localStorage.clear();
   for (const [key, value] of Object.entries(backup.localStorage || {})) {
     try { localStorage.setItem(key, value); } catch { /* quota — view prefs only */ }

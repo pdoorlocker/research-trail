@@ -27,7 +27,7 @@ import { openSidePanel } from './lib/sidepanel.js';
 import './amtshelfer/background.js';
 // Hiding tabs during a MyWorkspaces focus (Firefox, off by default) is
 // self-contained too.
-import './focus-tabs.js';
+import { removeTaskPages } from './focus-tabs.js';
 
 const MAX_JOB_ATTEMPTS = 4;
 
@@ -1530,6 +1530,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 async function handleMessage(msg, sender) {
   switch (msg.type) {
+    case 'task-pages-remove':
+      return removeTaskPages({ task: msg.task, id: msg.id });
     case 'star-toggle': {
       const tab = msg.tabId ? await chrome.tabs.get(msg.tabId) : sender.tab;
       return toggleStar(tab, { toast: !msg.quiet });

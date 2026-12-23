@@ -2,8 +2,9 @@
 //
 // MyWorkspaces, a Mac focus app, says over native messaging which sites the
 // current focus allows; we hide the tabs it doesn't and show them again
-// afterwards. One way: nothing is ever sent back, so this can't start or end a
-// focus or allow a site. MyWorkspaces' own gate covers whatever can't be hidden.
+// afterwards. Nothing here can start or end a focus or allow a site, and nothing
+// is sent back, except the list task-pages.js sends if the user has switched
+// that on. MyWorkspaces' own gate covers whatever can't be hidden.
 //
 // The rule that matters most is never to lose a tab. Every tab we hide goes in
 // a journal in storage.local *before* it's hidden, and stays there until we've
@@ -24,6 +25,7 @@ import { getSettings, saveSettings } from './lib/util.js';
 import {
   INACTIVE, parseFocusMessage, isExplicitEnd, isOtherMessage, isUrlAllowed, isSharing, tabsToHide, fallbackTab, webHost,
 } from './lib/focus-rules.js';
+import { createTaskPages } from './task-pages.js';
 import { FOCUS_JOURNAL_KEY, FOCUS_PERMISSIONS, FOCUS_STATE_KEY, canFollowFocus } from './lib/focus-setting.js';
 
 export const HOST = 'com.pdoorlocker.myworkspaces';
@@ -56,6 +58,16 @@ export function createFocusFollower(api) {
     queue = queue.then(fn).catch(warn(what));
     return queue;
   }
+
+  const taskPages = createTaskPages(api, {
+    enqueue,
+    warn,
+    send: (msg) => {
+      if (!port) return false;
+      try { port.postMessage(msg); return true; } catch { return false; }
+    },
+    isFocusPage: (tab) => !!pageOf(tab),
+  });
 
   const saveJournal = () => api.storage.local.set({ [FOCUS_JOURNAL_KEY]: journal });
   const ours = (id) => Object.hasOwn(journal.hidden, id);
@@ -129,12 +141,16 @@ export function createFocusFollower(api) {
     p.onMessage.addListener((msg) => {
       if (p !== port) return;
       if (!live) { live = Date.now(); api.alarms.clear(ALARM); }
-      if (isOtherMessage(msg)) return;
+      if (isOtherMessage(msg)) {
+        enqueue('page message', () => (p === port ? taskPages.message(msg) : null));
+        return;
+      }
       enqueue('message', () => (p === port ? apply(parseFocusMessage(msg), { ended: isExplicitEnd(msg) }) : null));
     });
     p.onDisconnect.addListener(() => {
       if (p !== port) return;
       port = null;
+      taskPages.disconnected();
       api.alarms.create(ALARM, { periodInMinutes: 1 });
       enqueue('disconnect', () => (port ? null : apply(INACTIVE)));
       // A helper that keeps stopping right away waits for the alarm instead.
@@ -161,6 +177,7 @@ export function createFocusFollower(api) {
         ? { active: true, intention: next.intention, endsAt: next.endsAt } : INACTIVE,
     });
     await reconcile({ starting });
+    await taskPages.focus(next, { ended });
   }
 
   // ---------- Hiding and showing ----------
@@ -426,14 +443,22 @@ export function createFocusFollower(api) {
   api.permissions.onRemoved.addListener(() => enqueue('permissions', async () => {
     if (await api.permissions.contains({ permissions: FOCUS_PERMISSIONS })) return;
     // Off means off: granting them again later shouldn't switch it back on.
-    if ((await getSettings()).followFocus) await saveSettings({ followFocus: false });
+    if ((await getSettings()).followFocus) await saveSettings({ followFocus: false, rememberPages: false });
     await refreshConnection();
   }));
 
   enqueue('start', () => boot());
+  enqueue('remembered pages', () => taskPages.boot());
   enqueue('connect', refreshConnection);
 
-  return { idle: async () => { let q; do { q = queue; await q; } while (q !== queue); } };
+  return {
+    removeTaskPages: (what) => enqueue('delete remembered pages', () => taskPages.remove(what)),
+    idle: async () => { let q; do { q = queue; await q; } while (q !== queue); },
+  };
 }
 
-if (globalThis.chrome?.runtime?.id && canFollowFocus(chrome)) createFocusFollower(chrome);
+const follower = globalThis.chrome?.runtime?.id && canFollowFocus(chrome) ? createFocusFollower(chrome) : null;
+
+// For the list in settings: { task, id } for one page, { task } for all of a
+// task's, {} for everything.
+export const removeTaskPages = async (what) => { await follower?.removeTaskPages(what); };

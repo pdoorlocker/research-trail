@@ -218,6 +218,8 @@
     <label><input id="s-tab-groups" type="checkbox"> Mirror the workspace as a browser tab group (captured tabs join it; dragging a tab in adds the page to the map)</label>
     <label><input id="s-follow-focus" type="checkbox"> Follow MyWorkspaces focus — while a focus runs in the MyWorkspaces Mac app, hide the tabs it doesn’t allow and bring them back afterwards. Firefox asks for two permissions when you switch this on.</label>
     <p id="s-follow-focus-note" class="muted small" hidden>Follow MyWorkspaces focus works only in Firefox: this browser doesn’t let extensions hide tabs.</p>
+    <label id="s-remember-pages-label" hidden><input id="s-remember-pages" type="checkbox"> Remember pages for MyWorkspaces tasks — when a focus on a task ends, send MyWorkspaces the site names and titles of the pages you looked at, so you can pick which ones to reopen next time. Titles can be private (a mail subject, a medical search). Page addresses stay in Research Trail.</label>
+    <div id="s-task-pages" hidden></div>
     <label>Return to Scratch after <input id="s-auto-return" type="number" min="0" max="720" style="width:64px"> minutes of quiet — browsing from a fresh start (typed URL, search, new tab) after this gap lands in Scratch instead of the last workspace. 0 turns it off.</label>
     <label>Never capture these domains (one per line)
       <textarea id="s-blocklist" rows="5" spellcheck="false"></textarea>

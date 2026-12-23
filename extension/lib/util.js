@@ -117,6 +117,7 @@ export const DEFAULT_SETTINGS = {
   autoReturnMinutes: 30, // fresh entry after this long a gap reverts to Scratch (0 = never)
   scratchLite: true, // Scratch skips per-page summaries; pages get the full treatment when promoted
   followFocus: false, // Firefox: hide tabs a MyWorkspaces focus doesn't allow (focus-tabs.js)
+  rememberPages: false, // with followFocus: remember pages for MyWorkspaces tasks (task-pages.js)
   blocklist: DEFAULT_BLOCKLIST,
 };
 

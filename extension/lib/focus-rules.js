@@ -2,14 +2,16 @@
 // no browser APIs, so tests/focus-rules.mjs runs them as they are.
 //
 //   {"v":1,"type":"focus","active":true,"sessionID":"…","intention":"…","endsAt":"…"|null,
-//    "mode":"off|blockList|allowList","domains":[],"block":[],"allow":[],"allowExact":[]}
+//    "mode":"off|blockList|allowList","domains":[],"block":[],"allow":[],"allowExact":[],
+//    "task":"…"|null,"open":["page id"]}
 //   {"v":1,"type":"focus","active":false}
 //
 // `domains`, `block` and `allow` match a domain and its subdomains; `allowExact`
 // is one host only. `block` applies in every mode, `off` included, but gives way
 // to allow and allowExact. A message we can't read counts as "no focus", which
 // shows every tab: the safe way to be wrong. Readable messages of another type
-// are ignored (isOtherMessage).
+// are ignored (isOtherMessage). `task` and `open` are about remembered pages
+// (lib/task-pages.js); a bad value there counts as missing.
 
 export const INACTIVE = Object.freeze({ active: false });
 
@@ -86,6 +88,8 @@ export function parseFocusMessage(msg) {
     block,
     allow,
     allowExact,
+    task: typeof msg.task === 'string' && msg.task ? msg.task : null,
+    open: Array.isArray(msg.open) ? [...new Set(msg.open.filter((id) => typeof id === 'string' && id))] : [],
   };
 }
 

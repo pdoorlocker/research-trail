@@ -1,11 +1,14 @@
 // Shared by the background, the settings dialog, backups and the new tab page:
-// the "Follow MyWorkspaces focus" setting and where its state lives.
+// the "Follow MyWorkspaces focus" settings and where their state lives.
 
 // Asked for only when the setting is switched on.
 export const FOCUS_PERMISSIONS = ['nativeMessaging', 'tabHide'];
 // storage.local: tabs we hid (see focus-tabs.js). About this browser's open
 // tabs, so it's never part of a backup.
 export const FOCUS_JOURNAL_KEY = 'focusTabs';
+// storage.local: pages remembered for MyWorkspaces tasks (see lib/task-pages.js).
+// MyWorkspaces on this Mac knows them by id, so they're never part of a backup.
+export const TASK_PAGES_KEY = 'taskPages';
 // storage.session: the running focus, for the new tab page. Never on disk.
 export const FOCUS_STATE_KEY = 'focusState';
 

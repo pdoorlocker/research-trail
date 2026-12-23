@@ -4,9 +4,10 @@ import * as db from '../lib/db.js';
 import { isArchived, isScratchWorkspace } from '../lib/workspaces.js';
 import {
   baseDomain, formatDuration, faviconUrl, getSettings, saveSettings, truncate,
-  makeConnectorClassifier, thinPage, isEmbeddable, isFillerPage,
+  makeConnectorClassifier, thinPage, isEmbeddable, isFillerPage, hostOf,
 } from '../lib/util.js';
-import { FOCUS_PERMISSIONS, canFollowFocus } from '../lib/focus-setting.js';
+import { FOCUS_PERMISSIONS, TASK_PAGES_KEY, canFollowFocus } from '../lib/focus-setting.js';
+import { prune, readStore } from '../lib/task-pages.js';
 import { ASK_SYSTEM_PROMPT, buildIndexBlock, buildDetailBlock } from '../lib/ask.js';
 import { chatStream } from '../lib/ollama.js';
 import { exportAll, importAll, describeBackup, validate } from '../lib/backup.js';
@@ -2624,6 +2625,14 @@ function wireSettings() {
   $('s-cancel').onclick = () => modal.close();
   $('s-threshold').oninput = () => { $('s-threshold-val').textContent = $('s-threshold').value; };
 
+  $('s-follow-focus').onchange = () => { $('s-remember-pages-label').hidden = !$('s-follow-focus').checked; };
+  chrome.storage.onChanged.addListener((changes, area) => {
+    const c = area === 'local' && modal.open && changes[TASK_PAGES_KEY];
+    // The running focus is saved here every few seconds too; that isn't shown.
+    const shown = (stored) => { const { tasks, pending } = readStore(stored); return JSON.stringify([tasks, pending]); };
+    if (c && shown(c.oldValue) !== shown(c.newValue)) renderTaskPages();
+  });
+
   $('s-save').onclick = async () => {
     // Before any await: Firefox only asks for permissions straight from a click.
     const followFocus = $('s-follow-focus').checked && canFollowFocus()
@@ -2631,6 +2640,7 @@ function wireSettings() {
     const refused = $('s-follow-focus').checked && !followFocus;
     await saveSettings({
       followFocus,
+      rememberPages: followFocus && $('s-remember-pages').checked,
       ollamaUrl: $('s-url').value.trim().replace(/\/$/, ''),
       chatModel: $('s-chat').value.trim(),
       embedModel: $('s-embed').value.trim(),
@@ -2706,6 +2716,58 @@ function wireSettings() {
   };
 }
 
+// Pages remembered for MyWorkspaces tasks. Shown whenever there are any, also
+// with the setting off, so they can always be seen and deleted.
+async function renderTaskPages() {
+  const box = $('s-task-pages');
+  const store = readStore((await chrome.storage.local.get(TASK_PAGES_KEY))[TASK_PAGES_KEY]);
+  prune(store, Date.now());
+  const wasOpen = !!box.querySelector('details')?.open;
+  box.textContent = '';
+  const waiting = store.pending.reduce((n, p) => n + p.pages.length, 0);
+  box.hidden = !store.tasks.length && !waiting;
+  if (box.hidden) return;
+
+  const el = (tag, text, className = '') => Object.assign(document.createElement(tag), { textContent: text, className });
+  const remove = (label, title, what) => {
+    const button = el('button', label);
+    button.type = 'button';
+    button.title = title;
+    button.onclick = async () => {
+      const res = await send({ type: 'task-pages-remove', ...what });
+      if (res?.error) toast(`Couldn’t delete: ${res.error}`);
+    };
+    return button;
+  };
+  const list = el('details', '');
+  list.open = wasOpen;
+  const total = store.tasks.reduce((n, t) => n + t.pages.length, 0);
+  list.append(el('summary', `Remembered pages (${total})`));
+  for (const task of store.tasks.sort((a, b) => b.used - a.used)) {
+    const name = task.name || 'Task without a name';
+    const head = el('div', '', 'task-pages-head');
+    head.append(el('strong', name), remove('Delete all', `Delete all pages remembered for ${name}`, { task: task.task }));
+    list.append(head, el('div', `Last used ${new Date(task.used).toLocaleDateString()}`, 'muted small'));
+    for (const page of task.pages) {
+      const row = el('div', '', 'task-pages-page');
+      const text = el('div', '');
+      const address = el('span', page.url, 'muted small');
+      address.title = page.url;
+      text.append(el('span', page.title || hostOf(page.url)), address);
+      row.append(text, remove('Delete', `Delete ${page.title || page.url}`, { task: task.task, id: page.id }));
+      list.append(row);
+    }
+  }
+  if (waiting) {
+    list.append(el('p', `${waiting} more from a recent focus ${waiting === 1 ? 'waits' : 'wait'} for your answer in MyWorkspaces. Without one, they’re deleted after 24 hours.`, 'muted small'));
+  }
+  const all = remove('Delete all remembered pages…', 'Delete every page listed here', {});
+  const go = all.onclick;
+  all.onclick = () => { if (window.confirm('Delete all remembered pages? This cannot be undone.')) go(); };
+  list.append(all);
+  box.append(list);
+}
+
 async function openSettings() {
   const s = await getSettings();
   $('s-url').value = s.ollamaUrl;
@@ -2724,6 +2786,9 @@ async function openSettings() {
   $('s-follow-focus-note').hidden = canFollowFocus();
   $('s-follow-focus').checked = !!s.followFocus && canFollowFocus()
     && await chrome.permissions.contains({ permissions: FOCUS_PERMISSIONS });
+  $('s-remember-pages').checked = $('s-follow-focus').checked && !!s.rememberPages;
+  $('s-remember-pages-label').hidden = !$('s-follow-focus').checked;
+  await renderTaskPages();
   $('s-auto-return').value = s.autoReturnMinutes ?? 30;
   $('s-blocklist').value = (s.blocklist || []).join('\n');
   $('settings-modal').showModal();

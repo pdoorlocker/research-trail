@@ -714,6 +714,16 @@ dialog .row label { flex: 1; }
 dialog .row.right { justify-content: flex-end; margin-top: 16px; }
 dialog input[type="checkbox"] { margin-right: 6px; }
 
+/* Pages remembered for MyWorkspaces tasks */
+#s-task-pages { margin-bottom: 12px; font-size: 13px; }
+#s-task-pages summary { cursor: pointer; font-weight: 600; }
+.task-pages-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; }
+.task-pages-head strong { overflow-wrap: anywhere; }
+.task-pages-page { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+.task-pages-page div { flex: 1; min-width: 0; }
+.task-pages-page div > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#s-task-pages > details > button { margin-top: 12px; }
+
 /* ---- Edge modal ---- */
 #edge-modal h2 { font-size: 15px; }
 .edge-pages { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 4px; }
