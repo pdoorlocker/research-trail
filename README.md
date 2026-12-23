@@ -54,6 +54,12 @@ To try changes without signing, open `about:debugging#/runtime/this-firefox` →
 - Everything hidden comes back when the focus ends or breaks, MyWorkspaces quits, you switch the setting off, or Firefox restarts. If you close a window during a focus, the tabs hidden in it open again afterwards.
 - The first time, Firefox tells you an extension is hiding tabs. Choose **Keep Tabs Hidden**: the other button turns off all of Research Trail.
 
+**Remembering a task's pages (optional, Firefox only).** With *Follow MyWorkspaces focus* on, the same settings offer **Remember pages for MyWorkspaces tasks**, off by default. When a focus on a task ends, MyWorkspaces lists the pages you looked at and you pick which to keep. Next time you start that task, the ones you tick there open again.
+
+- They open once per focus, in the background, and load when you pick them. A page that's already open, or that the focus doesn't allow, is skipped.
+- **Remembered pages** in the settings lists what's kept, by task, with buttons to delete one page, a task's pages or everything.
+- What's kept, and for how long, is under [Privacy guardrails](#privacy-guardrails).
+
 **Moving your research across.** Chrome and Firefox keep separate data. In Chrome, open a journey page's settings (⚙) → **Back up everything…**, which saves `research-trail-backup-<date>.json`. In Firefox, open the same settings → **Restore from backup…** and pick that file. Restoring *replaces* everything already in Firefox's Research Trail, so do it right after installing.
 
 ## Ollama setup (optional but recommended)
@@ -152,7 +158,13 @@ A workspace can hold one or more **evidence boards**: an argument that answers o
 
 - Capture is always on by design (it's a tab surface), but pausing is one click from the popup or panel and the toolbar badge shows `❚❚` the whole time you're paused.
 - Incognito tabs are never captured.
-- **Follow MyWorkspaces focus** (Firefox, off by default) only listens. MyWorkspaces sends the focus's intention, end time and site rules through a helper on your Mac; Research Trail sends nothing back, so it can't start or end a focus or allow a site, and no tab titles or addresses leave Firefox. While tabs are hidden their addresses are kept in the extension's local storage, so they can be found again after a restart; addresses of hidden tabs that were closed are dropped after 30 days. They're left out of backups.
+- **Follow MyWorkspaces focus** (Firefox, off by default) only listens, unless you also switch on the setting below. MyWorkspaces sends the focus's intention, end time, task ID and site rules through a helper on your Mac. Research Trail can't start or end a focus or allow a site. With only this setting on it sends nothing back, and no tab titles or addresses leave Firefox. While tabs are hidden their addresses are kept in the extension's local storage, so they can be found again after a restart; addresses of hidden tabs that were closed are dropped after 30 days. They're left out of backups.
+- **Remember pages for MyWorkspaces tasks** (Firefox, its own setting, off by default) does send something, to MyWorkspaces on the same Mac and nowhere else: when a focus on a task ends (or pauses for a break), the site name and title of up to 50 pages you had in front for at least 2 seconds, each with a random ID. Titles can be private (a mail subject, a medical search), so think about that before switching it on.
+  - *Never noted:* private windows, sites on the blocklist, pages the focus doesn't allow, and anything when the focus has no task.
+  - *Addresses stay in Research Trail*, in the extension's local storage. The user name, password and `#` part are always removed, and everything after `?` too if any parameter name contains token, code, session, auth, key, sig, password, secret or ticket. A secret in the path itself isn't recognised.
+  - *How long:* pages you didn't choose to keep go when you answer in MyWorkspaces, or after 24 hours. Pages you keep stay until you delete them, the task is deleted in MyWorkspaces, or the task goes unused for 90 days. They're stored with the task's intention, so the list in settings makes sense. Which focuses already had their pages opened is noted for 48 hours, without addresses.
+  - Switching it off deletes everything still waiting for an answer; pages you kept stay listed in settings until you delete them.
+  - They're left out of backups, and remembering a page doesn't add it to a workspace. When a reopened page loads, it's captured like any page you visit.
 - A domain blocklist (editable in settings) excludes mail, messaging, and login pages by default.
 - Page text storage can be turned off entirely in settings (you lose summaries/similarity).
 - The Amtshelfer content script is injected into all pages (that's how the hover toolbar can exist), but it detects the page language locally and goes inert on non-German pages; it stores paragraph state in IndexedDB, keyed by a hash of the text.
@@ -176,6 +188,11 @@ extension/
                          and packs the trail into one grounded prompt
     util.js              URL canonicalization, domain grouping, settings
     handoff.js           NoteBoard handoff URL parsing and validation
+    focus-rules.js       MyWorkspaces focus: messages, and which tabs they allow
+    task-pages.js        pages remembered for a MyWorkspaces task: what is kept,
+                         sent and dropped
+  focus-tabs.js          hides tabs during a MyWorkspaces focus (Firefox)
+  task-pages.js          notes a task's pages and reopens them (Firefox)
   popup/                 workspace switcher, pause, quick actions
   panel/                 side panel: live "you are here" mini-map
   newtab/                new tab override: scope-your-tangent prompt
@@ -227,6 +244,8 @@ node tests/evidence-export.mjs
 node tests/workspace-archive.cjs
 node tests/focus-rules.mjs
 node tests/focus-tabs.mjs
+node tests/task-pages.mjs
+node tests/task-pages-flow.mjs
 node --check extension/evidence/app.js
 python3 -m http.server 4186 --bind 127.0.0.1
 ```
