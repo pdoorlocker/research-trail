@@ -9,9 +9,10 @@ export const YES = 'https://example.com/', NO = 'https://no.test/', NO2 = 'https
 export const clone = (v) => (v === undefined ? undefined : structuredClone(v));
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+let fired = 0;
 function event() {
   const fns = [];
-  return { addListener: (f) => fns.push(f), fire: (...a) => { for (const f of fns) f(...a); } };
+  return { addListener: (f) => fns.push(f), fire: (...a) => { fired++; for (const f of fns) f(...a); } };
 }
 
 export function firefox({ tabs = [], local = {}, session = {}, granted = true, follow = true, windows = [{ id: 1 }], started = null } = {}) {
@@ -70,7 +71,8 @@ export function firefox({ tabs = [], local = {}, session = {}, granted = true, f
   else if (started) ev.installed.fire({ reason: started });
   Object.assign(b, {
     api, ev, activate: (id) => activate(get(id)), navigate: (id, url) => set(get(id), { url }), set: (id, p) => set(get(id), p),
-    settle: async () => { for (let i = 0; i < 3; i++) { await wait(70); await follower.idle(); } },
+    // Until a whole round (longer than focus-tabs.js waits after an event) passes without one.
+    settle: async () => { let before; do { before = fired; await wait(70); await follower.idle(); } while (fired !== before); },
     port: () => b.ports.at(-1), follower,
     send: async (m) => { b.port().onMessage.fire(m); await b.settle(); },
     hidden: () => b.tabs.filter((t) => t.hidden).map((t) => t.id),
