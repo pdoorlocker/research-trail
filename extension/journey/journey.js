@@ -2666,7 +2666,7 @@ function wireSettings() {
     // another shot automatically.
     const res = await send({ type: 'retry-jobs' });
     if (wantsFocus && !followFocus) {
-      toast('Settings saved, but Follow MyWorkspaces focus stays off: it needs both permissions.');
+      toast('Settings saved, but Follow MyWorkspaces focus stays off: Firefox needs your OK for what it asked.');
       return;
     }
     if (wantsPages && !rememberPages) {
