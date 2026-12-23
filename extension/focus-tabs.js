@@ -26,7 +26,7 @@ import {
   INACTIVE, parseFocusMessage, isExplicitEnd, isOtherMessage, isUrlAllowed, isSharing, tabsToHide, fallbackTab, webHost,
 } from './lib/focus-rules.js';
 import { createTaskPages } from './task-pages.js';
-import { FOCUS_JOURNAL_KEY, FOCUS_PERMISSIONS, FOCUS_STATE_KEY, canFollowFocus } from './lib/focus-setting.js';
+import { FOCUS_JOURNAL_KEY, FOCUS_PERMISSIONS, FOCUS_STATE_KEY, canFollowFocus, maySendPages } from './lib/focus-setting.js';
 
 export const HOST = 'com.pdoorlocker.myworkspaces';
 const ALARM = 'focus-connect';
@@ -441,8 +441,9 @@ export function createFocusFollower(api) {
   });
   api.permissions.onAdded.addListener(() => enqueue('permissions', refreshConnection));
   api.permissions.onRemoved.addListener(() => enqueue('permissions', async () => {
-    if (await api.permissions.contains({ permissions: FOCUS_PERMISSIONS })) return;
     // Off means off: granting them again later shouldn't switch it back on.
+    if ((await getSettings()).rememberPages && !await maySendPages(api)) await saveSettings({ rememberPages: false });
+    if (await api.permissions.contains({ permissions: FOCUS_PERMISSIONS })) return;
     if ((await getSettings()).followFocus) await saveSettings({ followFocus: false, rememberPages: false });
     await refreshConnection();
   }));

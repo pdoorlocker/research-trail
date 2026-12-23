@@ -15,9 +15,9 @@ function event() {
   return { addListener: (f) => fns.push(f), fire: (...a) => { fired++; for (const f of fns) f(...a); } };
 }
 
-export function firefox({ tabs = [], local = {}, session = {}, granted = true, follow = true, windows = [{ id: 1 }], started = null } = {}) {
+export function firefox({ tabs = [], local = {}, session = {}, granted = true, data = ['browsingActivity', 'websiteContent'], follow = true, windows = [{ id: 1 }], started = null } = {}) {
   let clock = 1000, nextId = 100;
-  const b = { ports: [], sent: [], removed: [], created: [], windows, granted, tabs: [], local: { settings: { followFocus: follow }, ...clone(local) }, session: clone(session) };
+  const b = { ports: [], sent: [], removed: [], created: [], windows, granted, data, tabs: [], local: { settings: { followFocus: follow }, ...clone(local) }, session: clone(session) };
   const mk = (t) => ({ id: nextId++, windowId: 1, url: 'about:blank', active: false, pinned: false, hidden: false, incognito: false,
     audible: false, mutedInfo: { muted: false }, splitViewId: -1, lastAccessed: clock++, ...t });
   b.tabs = tabs.map(mk);
@@ -45,7 +45,7 @@ export function firefox({ tabs = [], local = {}, session = {}, granted = true, f
         b.ports.push(port); return port;
       } },
     storage: { local: area('local'), session: area('session'), onChanged: ev.changed },
-    permissions: { contains: async () => b.granted, onAdded: ev.added, onRemoved: ev.revoked },
+    permissions: { contains: async () => b.granted, getAll: async () => ({ permissions: [], origins: [], ...(b.data && { data_collection: clone(b.data) }) }), onAdded: ev.added, onRemoved: ev.revoked },
     alarms: { create() {}, clear: async () => {}, onAlarm: ev.alarm },
     windows: { getAll: async () => clone(b.windows), getLastFocused: async () => clone(b.windows[0]), onCreated: ev.win, onFocusChanged: ev.front },
     tabs: {

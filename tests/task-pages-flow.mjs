@@ -176,4 +176,26 @@ await test('switching it off drops what was noted, keeps what was chosen; deleti
   await b.follower.removeTaskPages({ task: 't1', id: 'p1' }); assert.deepEqual(b.local.taskPages.tasks[0].pages.map((p) => p.id), ['p2', 'p3']);
   await b.follower.removeTaskPages({}); assert.equal(b.local.taskPages, undefined);
 });
+await test('without data consent nothing is noted, sent or opened; hiding tabs still works', async () => {
+  for (const data of [null, [], ['browsingActivity'], ['websiteContent']]) {
+    const b = await start({ tabs: [...tabs(), tab(6, NO)], data, ...keeping });
+    await b.send(focus({ block: ['no.test'], open: ['p1'] })); assert.deepEqual(b.hidden(), [6]);
+    await b.view(2); await b.send(END);
+    assert.deepEqual(b.sent, []); assert.deepEqual(b.created, []); assert.deepEqual(b.hidden(), []);
+    assert.equal(b.local.taskPages.live, null); assert.deepEqual(b.local.taskPages.pending, []);
+  }
+});
+
+await test('consent withdrawn mid-focus: setting off, noted pages gone, tabs stay hidden, granting again changes nothing', async () => {
+  for (const left of [[], ['browsingActivity'], ['websiteContent']]) {
+    const b = await start({ tabs: [...tabs(), tab(6, NO)], ...keeping });
+    await b.send(focus({ block: ['no.test'] })); await b.view(2); await b.view(3);
+    b.data = left; b.ev.revoked.fire({ permissions: [], data_collection: ['websiteContent'] }); await b.settle();
+    assert.equal(b.local.settings.rememberPages, false); assert.equal(b.local.settings.followFocus, true);
+    assert.equal(b.local.taskPages.live, null); assert.equal(b.local.taskPages.tasks[0].pages.length, 3);
+    assert.deepEqual(b.hidden(), [6]); assert.equal(b.port().open, true);
+    b.data = ['browsingActivity', 'websiteContent']; b.ev.added.fire({ data_collection: b.data }); await b.settle();
+    await b.view(2); await b.send(END); assert.deepEqual(b.sent, []); assert.equal(b.local.settings.rememberPages, false);
+  }
+});
 process.exit(0);

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Research Trail",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Map your research journeys: track how pages connect, add commentary, and get local AI summaries via Ollama.",
   "icons": {
     "16": "icons/icon16.png",
@@ -106,6 +106,10 @@
       "data_collection_permissions": {
         "required": [
           "none"
+        ],
+        "optional": [
+          "browsingActivity",
+          "websiteContent"
         ]
       }
     }

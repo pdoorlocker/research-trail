@@ -6,7 +6,7 @@ import {
   baseDomain, formatDuration, faviconUrl, getSettings, saveSettings, truncate,
   makeConnectorClassifier, thinPage, isEmbeddable, isFillerPage, hostOf,
 } from '../lib/util.js';
-import { FOCUS_PERMISSIONS, TASK_PAGES_KEY, canFollowFocus } from '../lib/focus-setting.js';
+import { FOCUS_PERMISSIONS, TASK_PAGES_DATA, TASK_PAGES_KEY, canFollowFocus, maySendPages } from '../lib/focus-setting.js';
 import { prune, readStore } from '../lib/task-pages.js';
 import { ASK_SYSTEM_PROMPT, buildIndexBlock, buildDetailBlock } from '../lib/ask.js';
 import { chatStream } from '../lib/ollama.js';
@@ -2635,12 +2635,20 @@ function wireSettings() {
 
   $('s-save').onclick = async () => {
     // Before any await: Firefox only asks for permissions straight from a click.
-    const followFocus = $('s-follow-focus').checked && canFollowFocus()
-      && await chrome.permissions.request({ permissions: FOCUS_PERMISSIONS }).catch(() => false);
-    const refused = $('s-follow-focus').checked && !followFocus;
+    const wantsFocus = $('s-follow-focus').checked && canFollowFocus();
+    const wantsPages = wantsFocus && $('s-remember-pages').checked;
+    if (wantsFocus) {
+      await chrome.permissions.request({
+        permissions: FOCUS_PERMISSIONS, ...(wantsPages && { data_collection: TASK_PAGES_DATA }),
+      }).catch(() => false);
+    }
+    // One answer covers the whole request, but some of it may have been allowed
+    // before: go by what we have now.
+    const followFocus = wantsFocus && await chrome.permissions.contains({ permissions: FOCUS_PERMISSIONS });
+    const rememberPages = followFocus && wantsPages && await maySendPages();
     await saveSettings({
       followFocus,
-      rememberPages: followFocus && $('s-remember-pages').checked,
+      rememberPages,
       ollamaUrl: $('s-url').value.trim().replace(/\/$/, ''),
       chatModel: $('s-chat').value.trim(),
       embedModel: $('s-embed').value.trim(),
@@ -2657,8 +2665,12 @@ function wireSettings() {
     // Settings changes usually mean "the model was wrong" — give failed jobs
     // another shot automatically.
     const res = await send({ type: 'retry-jobs' });
-    if (refused) {
+    if (wantsFocus && !followFocus) {
       toast('Settings saved, but Follow MyWorkspaces focus stays off: it needs both permissions.');
+      return;
+    }
+    if (wantsPages && !rememberPages) {
+      toast('Settings saved, but Remember pages stays off: Firefox needs your OK to share site names and titles.');
       return;
     }
     toast(res.retried ? `Settings saved — retrying ${res.retried} failed AI job${res.retried === 1 ? '' : 's'}.` : 'Settings saved.');
@@ -2786,7 +2798,7 @@ async function openSettings() {
   $('s-follow-focus-note').hidden = canFollowFocus();
   $('s-follow-focus').checked = !!s.followFocus && canFollowFocus()
     && await chrome.permissions.contains({ permissions: FOCUS_PERMISSIONS });
-  $('s-remember-pages').checked = $('s-follow-focus').checked && !!s.rememberPages;
+  $('s-remember-pages').checked = $('s-follow-focus').checked && !!s.rememberPages && await maySendPages();
   $('s-remember-pages-label').hidden = !$('s-follow-focus').checked;
   await renderTaskPages();
   $('s-auto-return').value = s.autoReturnMinutes ?? 30;

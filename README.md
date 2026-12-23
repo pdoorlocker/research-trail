@@ -54,7 +54,7 @@ To try changes without signing, open `about:debugging#/runtime/this-firefox` →
 - Everything hidden comes back when the focus ends or breaks, MyWorkspaces quits, you switch the setting off, or Firefox restarts. If you close a window during a focus, the tabs hidden in it open again afterwards.
 - The first time, Firefox tells you an extension is hiding tabs. Choose **Keep Tabs Hidden**: the other button turns off all of Research Trail.
 
-**Remembering a task's pages (optional, Firefox only).** With *Follow MyWorkspaces focus* on, the same settings offer **Remember pages for MyWorkspaces tasks**, off by default. When a focus on a task ends, MyWorkspaces lists the pages you looked at and you pick which to keep. Next time you start that task, the ones you tick there open again.
+**Remembering a task's pages (optional, Firefox only).** With *Follow MyWorkspaces focus* on, the same settings offer **Remember pages for MyWorkspaces tasks**, off by default. When a focus on a task ends, MyWorkspaces lists the pages you looked at and you pick which to keep. Next time you start that task, the ones you tick there open again. Switching it on asks for Firefox's data consent (*browsing activity* for site names, *website content* for titles). If you refuse, nothing is noted or sent, and following a focus still works if you'd already allowed that.
 
 - They open once per focus, in the background, and load when you pick them. A page that's already open, or that the focus doesn't allow, is skipped.
 - **Remembered pages** in the settings lists what's kept, by task, with buttons to delete one page, a task's pages or everything.
@@ -163,7 +163,7 @@ A workspace can hold one or more **evidence boards**: an argument that answers o
   - *Never noted:* private windows, sites on the blocklist, pages the focus doesn't allow, and anything when the focus has no task.
   - *Addresses stay in Research Trail*, in the extension's local storage. The user name, password and `#` part are always removed, and everything after `?` too if any parameter name contains token, code, session, auth, key, sig, password, secret or ticket. A secret in the path itself isn't recognised.
   - *How long:* pages you didn't choose to keep go when you answer in MyWorkspaces, or after 24 hours. Pages you keep stay until you delete them, the task is deleted in MyWorkspaces, or the task goes unused for 90 days. They're stored with the task's intention, so the list in settings makes sense. Which focuses already had their pages opened is noted for 48 hours, without addresses.
-  - Switching it off deletes everything still waiting for an answer; pages you kept stay listed in settings until you delete them.
+  - Switching it off, or withdrawing the consent in Firefox's add-on settings, deletes everything still waiting for an answer; pages you kept stay listed in settings until you delete them.
   - They're left out of backups, and remembering a page doesn't add it to a workspace. When a reopened page loads, it's captured like any page you visit.
 - A domain blocklist (editable in settings) excludes mail, messaging, and login pages by default.
 - Page text storage can be turned off entirely in settings (you lose summaries/similarity).

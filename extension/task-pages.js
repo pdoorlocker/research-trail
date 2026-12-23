@@ -10,7 +10,7 @@
 
 import { getSettings } from './lib/util.js';
 import { isUrlAllowed } from './lib/focus-rules.js';
-import { TASK_PAGES_KEY } from './lib/focus-setting.js';
+import { TASK_PAGES_KEY, maySendPages } from './lib/focus-setting.js';
 import {
   answer, begin, cleanTitle, emptyStore, finish, forgetTask, isEmptyStore, isNotable, note, pagesMessage, pagesOf,
   parseForgetTask, parseRemember, prune, readStore, removePages, storedAddress,
@@ -38,7 +38,7 @@ export function createTaskPages(api, { enqueue, warn, send, isFocusPage }) {
   const load = async () => readStore((await api.storage.local.get(TASK_PAGES_KEY))[TASK_PAGES_KEY]);
   const settings = async () => {
     const s = await getSettings();
-    return { on: !!(s.followFocus && s.rememberPages), blocklist: s.blocklist };
+    return { on: !!(s.followFocus && s.rememberPages) && await maySendPages(api), blocklist: s.blocklist };
   };
 
   // Load, change, tidy, save.
